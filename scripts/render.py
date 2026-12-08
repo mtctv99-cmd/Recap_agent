@@ -1,0 +1,351 @@
+"""Render an auditable narrated recap from project.json and work/tts/timing.json."""
+from __future__ import annotations
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import json
+import math
+from pathlib import Path
+import re
+import shutil
+import subprocess
+
+VERSION = "1.1.0"
+DEFAULTS = dict(fps=30, width=1280, height=720, zoom=1.5, mirror=True,
+                max_clip_seconds=4.8, target_min_seconds=240, target_max_seconds=420)
+TICKER = dict(text="Nội dung được tạo bởi AI", period_seconds=16,
+              fontsize=24, bottom_margin=14)
+
+
+def read(path):
+    return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+def write(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def absolute(root, value):
+    path = Path(value)
+    return (path if path.is_absolute() else root / path).resolve()
+
+
+def identity(path):
+    s = path.stat()
+    return dict(path=str(path.resolve()), size=s.st_size, mtime_ns=s.st_mtime_ns)
+
+
+def pronunciation(text, replacements):
+    """Match tts.py normalization v1: whole names, longest first, single pass."""
+    if not isinstance(replacements, dict) or any(
+            not isinstance(k, str) or not k or not isinstance(v, str)
+            for k, v in replacements.items()):
+        raise ValueError("pronunciations must map nonempty strings to strings")
+    if not replacements:
+        return text
+    keys = sorted(replacements, key=len, reverse=True)
+    pattern = r"(?<!\w)(?:" + "|".join(re.escape(k) for k in keys) + r")(?!\w)"
+    return re.sub(pattern, lambda match: replacements[match.group()], text)
+
+
+def bounded_frames(total, weights, capacities):
+    """Weighted integer allocation with one-frame lower bounds and hard caps."""
+    if total < len(weights):
+        raise ValueError("Too few timeline frames to give every supplied shot at least one frame")
+    if any(cap < 1 for cap in capacities):
+        raise ValueError("Every supplied shot must have capacity for at least one frame")
+    if sum(capacities) < total:
+        raise ValueError("Insufficient shot capacity; supply more source intervals")
+    result = [1]*len(weights)
+    residual_caps = [cap-1 for cap in capacities]
+    remaining = total-len(weights)
+    active = {i for i, cap in enumerate(residual_caps) if cap > 0}
+    while active:
+        sum_weights = sum(weights[i] for i in active)
+        quotas = {i: remaining*weights[i]/sum_weights for i in active}
+        upper = [i for i in active if quotas[i] > residual_caps[i]]
+        if upper:
+            for i in upper:
+                result[i] += residual_caps[i]
+                remaining -= residual_caps[i]
+                active.remove(i)
+            continue
+        for i in active:
+            result[i] += math.floor(quotas[i])
+        extra = remaining-sum(result[i]-1 for i in active)
+        order = sorted(active, key=lambda i: (-(quotas[i]-math.floor(quotas[i])), i))
+        for i in order[:extra]:
+            result[i] += 1
+        break
+    if sum(result) != total or any(not 1 <= n <= cap for n, cap in zip(result, capacities)):
+        raise ValueError("Could not allocate weighted frames within shot bounds")
+    return result
+
+
+class Renderer:
+    def __init__(self, manifest, ffmpeg, ffprobe):
+        self.manifest = manifest.resolve()
+        self.root = self.manifest.parent
+        self.ffmpeg, self.ffprobe = ffmpeg, ffprobe
+        self.project = read(self.manifest)
+        self.options = DEFAULTS | self.project.get("render", {})
+        self.options["ticker"] = TICKER | self.options.get("ticker", {})
+        self.source = absolute(self.root, self.project["source"])
+        self.output = absolute(self.root, self.project["output"])
+        if self.output == self.source or self.output == self.manifest:
+            raise ValueError("Output must not overwrite the source or manifest")
+        self.work = self.root / "work" / "render"
+        self.work.mkdir(parents=True, exist_ok=True)
+        self.log = self.root / "render.log"
+
+    def note(self, message):
+        with self.log.open("a", encoding="utf-8") as f:
+            f.write(message + "\n")
+
+    def run(self, args):
+        result = subprocess.run([str(a) for a in args], cwd=self.work, capture_output=True,
+                                text=True, encoding="utf-8", errors="replace")
+        if result.returncode:
+            raise RuntimeError(f"{args[0]} failed:\n{result.stderr[-7000:]}")
+        return result.stdout
+
+    def probe(self, path):
+        return json.loads(self.run([self.ffprobe, "-v", "error", "-count_frames",
+                                   "-show_streams", "-show_format", "-of", "json", path]))
+
+    @staticmethod
+    def video(meta):
+        return next(s for s in meta["streams"] if s["codec_type"] == "video")
+
+    def valid(self, path, frames):
+        try:
+            m = self.probe(path)
+            v = self.video(m)
+            num, den = map(int, v["avg_frame_rate"].split("/"))
+            o = self.options
+            return (int(v["nb_read_frames"]) == frames
+                    and abs(float(m["format"]["duration"]) - frames/o["fps"]) < .05
+                    and v["width"] == o["width"] and v["height"] == o["height"]
+                    and abs(num/den-o["fps"]) < .001 and v["pix_fmt"] == "yuv420p"
+                    and v["codec_name"] == "h264"
+                    and not any(s["codec_type"] == "audio" for s in m["streams"]))
+        except (RuntimeError, KeyError, ValueError, StopIteration):
+            return False
+
+    def plan(self):
+        o = self.options
+        for name in ("fps", "width", "height"):
+            if not isinstance(o[name], int) or o[name] <= 0:
+                raise ValueError(f"{name} must be a positive integer")
+        if o["width"] % 2 or o["height"] % 2 or o["zoom"] < 1:
+            raise ValueError("Output dimensions must be even and zoom >= 1")
+        ticker = o["ticker"]
+        if ticker["period_seconds"] <= 0 or ticker["fontsize"] <= 0 or ticker["bottom_margin"] < 0:
+            raise ValueError("Invalid ticker dimensions/period")
+        timing_path = self.root / "work" / "tts" / "timing.json"
+        timing = read(timing_path)
+        if self.output == timing_path.resolve():
+            raise ValueError("Output must not overwrite timing.json")
+        timings = {s["id"]: s for s in timing["sections"]}
+        if len(timings) != len(timing["sections"]):
+            raise ValueError("Duplicate timing section IDs")
+        config = self.project.get("tts", {})
+        expected_pause = config.get("pause_ms", 250)
+        replacements = config.get("pronunciations", {})
+        pronunciation("", replacements)  # validate mapping even with empty text
+        if timing.get("normalization_version") != 1:
+            raise ValueError("Stale timing normalization version; regenerate TTS timing")
+        if timing.get("pronunciations") != replacements:
+            raise ValueError("Stale timing pronunciation map; regenerate TTS timing")
+        if timing.get("pause_ms") != expected_pause:
+            raise ValueError("Stale timing pause_ms; regenerate TTS timing")
+        pause = float(expected_pause)/1000
+        if pause < 0:
+            raise ValueError("pause_ms must be nonnegative")
+        source_meta = self.probe(self.source)
+        source_duration = float(source_meta["format"]["duration"])
+        result, sections, cursor, seen = [], [], 0, set()
+        for section in self.project["sections"]:
+            sid = section["id"]
+            if not re.fullmatch(r"[A-Za-z0-9_-]+", sid) or sid in seen:
+                raise ValueError(f"Invalid or duplicate section ID: {sid!r}")
+            seen.add(sid)
+            ts = timings[sid]
+            if ts["text"] != section["text"]:
+                raise ValueError(f"{sid}: narration text differs from timing.json")
+            if ts.get("spoken_text") != pronunciation(section["text"], replacements):
+                raise ValueError(f"{sid}: stale spoken_text; regenerate TTS timing")
+            wav = absolute(self.root, ts["wav"])
+            if self.output == wav:
+                raise ValueError("Output must not overwrite narration")
+            raw = float(ts["raw_duration"])
+            meta = self.probe(wav)
+            if raw <= 0 or abs(float(meta["format"]["duration"]) - raw) > .1:
+                raise ValueError(f"{sid}: raw_duration differs from WAV duration")
+            if not any(s["codec_type"] == "audio" for s in meta["streams"]):
+                raise ValueError(f"{sid}: WAV has no audio")
+            frames = math.ceil((raw + pause)*o["fps"] - 1e-8)
+            clips = section["clips"]
+            if not clips:
+                raise ValueError(f"{sid}: no shots supplied")
+            weights = [float(c["duration"]) for c in clips]
+            if any(w <= 0 for w in weights):
+                raise ValueError(f"{sid}: clip duration must be positive")
+            capacities = [math.floor(min(w, o["max_clip_seconds"])*o["fps"] + 1e-8)
+                          for w in weights]
+            try:
+                allocations = bounded_frames(frames, weights, capacities)
+            except ValueError as exc:
+                raise ValueError(f"{sid}: {exc}") from exc
+            section_start = cursor
+            for index, (clip, count) in enumerate(zip(clips, allocations)):
+                start, available = float(clip["start"]), float(clip["duration"])
+                duration = count/o["fps"]
+                if count < 1 or duration > available + 1e-8 or duration > o["max_clip_seconds"] + 1e-8:
+                    raise ValueError(f"{sid}/{index}: allocated {duration:.4f}s exceeds source/max cap, or zero frames; supply more balanced shots")
+                if start < 0 or start + available > source_duration + .01:
+                    raise ValueError(f"{sid}/{index}: source interval out of bounds")
+                fx, fy = float(clip.get("focus_x", .5)), float(clip.get("focus_y", .5))
+                if not (0 <= fx <= 1 and 0 <= fy <= 1) or not clip.get("rationale"):
+                    raise ValueError(f"{sid}/{index}: focus must be 0..1 and rationale required")
+                result.append(dict(section_id=sid, start=start, end=start+duration,
+                                   available_duration=available, frames=count,
+                                   timeline_start=cursor/o["fps"], focus_x=fx, focus_y=fy,
+                                   rationale=clip["rationale"]))
+                cursor += count
+            sections.append(dict(id=sid, wav=str(wav), text=section["text"], raw_duration=raw,
+                                 frames=frames, timeline_start=section_start/o["fps"]))
+        duration = cursor/o["fps"]
+        if not o["target_min_seconds"] <= duration <= o["target_max_seconds"]:
+            raise ValueError(f"Total {duration:.3f}s outside target range")
+        self.edl = dict(renderer_version=VERSION, source=str(self.source), output=str(self.output),
+                        render=o, total_frames=cursor, duration=duration, clips=result,
+                        sections=sections, pause_ms=pause*1000)
+        write(self.root/"edit.json", self.edl)
+        self.note(f"Planned {len(result)} clips, {cursor} frames, {duration:.3f}s")
+        return self.edl
+
+    def prepare_ticker(self):
+        t = self.options["ticker"]
+        (self.work/"ticker.txt").write_text(t["text"], encoding="utf-8")
+        candidates = ([absolute(self.root, t["font_file"])] if t.get("font_file") else []) + [
+            Path("C:/Windows/Fonts/arial.ttf"),
+            Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+            Path("/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf")]
+        font = next((p for p in candidates if p.is_file()), None)
+        if font is None:
+            raise ValueError("No font found; set render.ticker.font_file to a Vietnamese-capable TTF")
+        shutil.copyfile(font, self.work/"ticker-font.ttf")
+        return hashlib.sha256(font.read_bytes()).hexdigest()
+
+    def encode(self, jobs):
+        e, o = self.edl, self.options
+        font_hash = self.prepare_ticker()
+        base = dict(version=VERSION, script_hash=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+                    render=o, source=identity(self.source), font_hash=font_hash,
+                    ffmpeg=self.run([self.ffmpeg, "-version"]).splitlines()[0])
+
+        def encode_clip(item):
+            i, c = item
+            key = hashlib.sha256(json.dumps([base, c], sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:20]
+            output = self.work/f"clip_{i:04d}_{key}.mp4"
+            if output.is_file() and self.valid(output, c["frames"]):
+                self.note(f"Clip {i} cached")
+                return output
+            aspect = o["width"]/o["height"]
+            cw = rf"trunc(min(iw\,ih*{aspect})/{o['zoom']}/2)*2"
+            ch = rf"trunc(min(ih\,iw/{aspect})/{o['zoom']}/2)*2"
+            x = rf"max(0\,min(iw-ow\,iw*{c['focus_x']}-ow/2))"
+            y = rf"max(0\,min(ih-oh\,ih*{c['focus_y']}-oh/2))"
+            filters = [f"crop={cw}:{ch}:{x}:{y}", f"scale={o['width']}:{o['height']}", "setsar=1", f"fps={o['fps']}",
+                       f"trim=end_frame={c['frames']}", "setpts=PTS-STARTPTS"]
+            if o["mirror"]:
+                filters.append("hflip")
+            t = o["ticker"]
+            ticker_x = rf"w-mod((t+{c['timeline_start']:.9f})*(w+tw)/{t['period_seconds']}\,w+tw)"
+            filters.append(f"drawtext=fontfile=ticker-font.ttf:textfile=ticker.txt:expansion=none:fontsize={t['fontsize']}:fontcolor=white:borderw=2:bordercolor=black:x='{ticker_x}':y=h-th-{t['bottom_margin']}")
+            self.run([self.ffmpeg, "-v", "error", "-y", "-ss", f"{c['start']:.9f}", "-i", self.source,
+                      "-an", "-vf", ",".join(filters), "-frames:v", c["frames"], "-c:v", "libx264",
+                      "-preset", "veryfast", "-crf", "20", "-threads", "2", "-pix_fmt", "yuv420p", output])
+            if not self.valid(output, c["frames"]):
+                raise RuntimeError(f"Clip {i} failed validation")
+            self.note(f"Clip {i} rendered: {c['frames']} frames")
+            return output
+
+        with ThreadPoolExecutor(max_workers=jobs) as pool:
+            videos = list(pool.map(encode_clip, enumerate(e["clips"])))
+
+        def concat(paths, name, options):
+            manifest = self.work/f"{name}.txt"
+            manifest.write_text("\n".join("file '"+p.as_posix().replace("'", "'\\''")+"'" for p in paths)+"\n", encoding="utf-8")
+            output = self.work/name
+            self.run([self.ffmpeg, "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", manifest, *options, output])
+            return output
+
+        silent = concat(videos, "silent.mp4", ["-map", "0:v:0", "-an", "-c:v", "copy"])
+        if not self.valid(silent, e["total_frames"]):
+            raise RuntimeError("Silent montage failed validation")
+        audio = []
+        for s in e["sections"]:
+            path = self.work/f"audio_{s['id']}.wav"
+            self.run([self.ffmpeg, "-v", "error", "-y", "-i", s["wav"], "-vn", "-af",
+                      f"apad,atrim=duration={s['frames']/o['fps']:.9f},asetpts=PTS-STARTPTS",
+                      "-ar", "48000", "-ac", "1", "-c:a", "pcm_s16le", path])
+            audio.append(path)
+        narration = concat(audio, "narration.wav", ["-vn", "-c:a", "pcm_s16le"])
+        self.output.parent.mkdir(parents=True, exist_ok=True)
+        self.run([self.ffmpeg, "-v", "error", "-y", "-i", silent, "-i", narration,
+                  "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-af",
+                  f"loudnorm=I=-16:TP=-1.5:LRA=9,apad,atrim=duration={e['duration']:.9f},afade=t=out:st={max(0,e['duration']-.15):.9f}:d=0.15",
+                  "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-t", f"{e['duration']:.9f}",
+                  "-movflags", "+faststart", self.output])
+        m = self.probe(self.output)
+        v = self.video(m)
+        audio = [s for s in m["streams"] if s["codec_type"] == "audio"]
+        num, den = map(int, v["avg_frame_rate"].split("/"))
+        checks = dict(exact_video_frames=int(v["nb_read_frames"]) == e["total_frames"],
+                      fps=abs(num/den-o["fps"]) < .001,
+                      dimensions=(v["width"],v["height"]) == (o["width"],o["height"]),
+                      h264_yuv420p=v["codec_name"] == "h264" and v["pix_fmt"] == "yuv420p",
+                      duration=abs(float(m["format"]["duration"])-e["duration"]) < .1,
+                      one_aac_audio=len(audio) == 1 and audio[0]["codec_name"] == "aac",
+                      exactly_two_streams=len(m["streams"]) == 2)
+        self.run([self.ffmpeg, "-v", "error", "-xerror", "-i", self.output, "-f", "null", "-"])
+        checks["full_decode"] = True
+        validation = dict(observed_checks=checks, metadata=m,
+                          nominal_recipe=dict(source_audio_excluded=True, audio_source="generated narration only",
+                                              mirror=o["mirror"], zoom=o["zoom"], ticker=o["ticker"],
+                                              ticker_drawn_after_flip=True, ticker_continuous_timeline=True),
+                          visual_overlay_observed="Not automatically verified; inspect rendered frames for glyphs, legibility and placement.")
+        write(self.root/"validation.json", validation)
+        if not all(checks.values()):
+            raise RuntimeError("Final validation failed; see validation.json")
+        self.note(f"Completed: {self.output}")
+        print(json.dumps(dict(output=str(self.output), duration=e["duration"], validated=True)))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("manifest", type=Path)
+    parser.add_argument("--jobs", type=int, choices=(1,2), default=2)
+    parser.add_argument("--ffmpeg", default="ffmpeg")
+    parser.add_argument("--ffprobe", default="ffprobe")
+    parser.add_argument("--plan-only", action="store_true", help="write edit.json without encoding")
+    args = parser.parse_args()
+    ffmpeg, ffprobe = shutil.which(args.ffmpeg), shutil.which(args.ffprobe)
+    if not ffmpeg or not ffprobe:
+        parser.error("FFmpeg and ffprobe must be installed or supplied as executable paths")
+    renderer = Renderer(args.manifest, ffmpeg, ffprobe)
+    try:
+        renderer.plan()
+        if not args.plan_only:
+            renderer.encode(args.jobs)
+    except Exception as exc:
+        renderer.note(f"FAILED: {exc}")
+        raise
+
+
+if __name__ == "__main__":
+    main()

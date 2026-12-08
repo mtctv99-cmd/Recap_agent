@@ -1,0 +1,30 @@
+# Private configuration and credentials
+.env
+.env.*
+*.key
+*.pem
+*.p12
+*.pfx
+credentials*.json
+secrets*.json
+
+# Generated projects, media, caches and local runtimes
+project.json
+edit.json
+validation.json
+work/
+output/
+outputs/
+*.mp4
+*.mkv
+*.mov
+*.webm
+*.mp3
+*.wav
+*.m4a
+*.aac
+*.log
+__pycache__/
+*.py[cod]
+.venv/
+.tools/

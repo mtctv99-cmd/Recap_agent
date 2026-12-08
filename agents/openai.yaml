@@ -1,0 +1,4 @@
+interface:
+  display_name: "Video Agent Recap"
+  short_description: "Dựng recap tiếng Việt 4–7 phút mỗi tập"
+  default_prompt: "Dùng $video-agent-recap để tải, phân tích và dựng recap từ video hoặc series này với lời TTS mượt, zoom 1,5× và chữ chạy thông báo AI."
