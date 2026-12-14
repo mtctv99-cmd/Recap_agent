@@ -1,11 +1,13 @@
 ---
 name: video-agent-recap
-description: Dựng video recap tiếng Việt Full HD bằng video-agent từ URL, file, playlist hoặc một video tổng hợp cả series. Dùng khi cần xem lưới khung hình, xác định từng tập, viết lời kể và dựng 4–7 phút mỗi tập với TTS, crop và chữ chạy.
+description: Dựng recap tiếng Việt Full HD và Short dọc 9:16 giới thiệu phim bằng video-agent từ URL, file, playlist hoặc video tổng hợp. Dùng khi cần xem lưới hình, xác định từng tập, viết lời kể, dựng 4–7 phút mỗi tập hoặc làm Short gần một phút.
 ---
 
 # Video Agent Recap
 
 Dùng **video-agent** để tải và phân tích nguồn, viết lại câu chuyện rồi dựng MP4 bằng các script đi kèm. Ưu tiên yêu cầu mới nhất của người dùng khi khác mặc định.
+
+Mặc định giao bản recap dài kèm **một [Short dọc giới thiệu phim](references/short.md)** cho cả dự án, kể cả trọn bộ. Nếu chỉ cần Short, dùng chung bước phân tích nguồn và chuẩn bị giọng, sau đó làm theo hướng dẫn Short. Các mốc 4–7 phút mỗi tập và khung ngang dưới đây dành cho bản dài.
 
 ## Xem hình và phân định tập
 
@@ -31,7 +33,7 @@ Kể theo nguyên nhân, lựa chọn và hậu quả. Nối các phần bằng 
 - Cài skill và xem trước lời không cần máy chủ. **Thiết lập máy chủ TTS riêng sau khi cài** theo hướng dẫn dự án. Khi chưa cấu hình, làm tiếp phân tích, kịch bản và chọn cảnh sơ bộ, báo rõ chưa tạo giọng. Không đóng gói cấu hình thật, gửi giọng sang dịch vụ khác hay tự đổi giọng. Dừng gọi nếu gặp lỗi quyền 401/403.
 - Khi đã có giọng, nghe thử các tên khó rồi tạo WAV theo đoạn. Đo thời lượng thực, gồm nhịp nghỉ. Nếu lệch 4–7 phút, sửa lời và tạo lại phần đã đổi. Không kéo im lặng, lặp lời hoặc tăng tốc để ép thời lượng.
 
-## Chọn cảnh và xuất hình
+## Chọn cảnh và xuất hình bản dài
 
 Chọn cảnh sát với từng câu, có lý do và nằm trong ranh giới tập. Bỏ quảng cáo, đoạn nhạc đầu/cuối và khung tối nếu không cần cho nội dung. Mỗi trích đoạn tối đa **4,8 giây**. Không chẻ một cảnh dài thành nhiều lát liền nhau để lách giới hạn.
 
@@ -45,4 +47,4 @@ Dùng `render.py --plan-only` để xem `edit.json`. Sửa cảnh trong `project
 
 Đọc `validation.json` và kiểm tra thời lượng, số khung, âm thanh, codec và giải mã toàn bộ. Xem ít nhất một khung của từng cảnh, các điểm nối và một vòng chữ chạy. Kiểm tra phụ đề gốc, vị trí nhân vật, dấu tiếng Việt, khoảng cách chữ và hướng chạy. Nghe lại phần mở đầu, các tên riêng, số, đơn vị và điểm nối để phát hiện giọng sai, thiếu hoặc lặp câu. Sửa rồi kiểm tra lại phần chịu ảnh hưởng.
 
-Giao `recap.mp4` cho một tập hoặc `full.mp4` cho trọn bộ, kèm thời lượng từng phần và tổng. Giữ dự án từng tập để sửa hoặc xuất riêng theo yêu cầu. Không đưa media, cache hay cấu hình giọng riêng vào repo skill.
+Giao `recap.mp4` cho một tập hoặc `full.mp4` cho trọn bộ, kèm thời lượng từng phần và tổng. Giao riêng `short/Short_59s.mp4` sau khi xem lưới đầu, giữa và cuối từng cảnh dọc. Giữ dự án từng tập để sửa hoặc xuất riêng theo yêu cầu. Không đưa media, cache hay cấu hình giọng riêng vào repo skill.

@@ -12,11 +12,13 @@ import shutil
 import subprocess
 
 if __package__:
+    from . import portrait
     from .vietnamese import NORMALIZATION_VERSION, pronunciation
 else:
+    import portrait
     from vietnamese import NORMALIZATION_VERSION, pronunciation
 
-VERSION = "2.0.0"
+VERSION = "2.1.0"
 DEFAULTS = dict(fps=30, width=1920, height=1080, zoom=1.3, mirror=True, focus_y=.45,
                 max_clip_seconds=4.8, target_min_seconds=240, target_max_seconds=420)
 TICKER = dict(text="AI | Nội dung được tạo bởi AI",
@@ -86,8 +88,14 @@ class Renderer:
         if not math.isfinite(timeline_offset) or timeline_offset < 0:
             raise ValueError("Invalid series timeline offset")
         self.timeline_offset = timeline_offset
-        self.options = DEFAULTS | self.project.get("render", {})
-        self.options["ticker"] = TICKER | self.options.get("ticker", {})
+        mode = self.project.get("mode", "recap")
+        if mode not in ("recap", "short"):
+            raise ValueError("Expected mode recap or short")
+        self.short = mode == "short"
+        defaults = DEFAULTS | portrait.DEFAULTS if self.short else DEFAULTS
+        ticker = TICKER | portrait.TICKER if self.short else TICKER
+        self.options = defaults | self.project.get("render", {})
+        self.options["ticker"] = ticker | self.options.get("ticker", {})
         self.source = absolute(self.root, self.project["source"])
         self.output = absolute(self.root, self.project["output"])
         if self.output == self.source or self.output == self.manifest:
@@ -132,6 +140,8 @@ class Renderer:
 
     def plan(self):
         o = self.options
+        if self.short:
+            portrait.validate(o)
         for name in ("fps", "width", "height"):
             if not isinstance(o[name], int) or o[name] <= 0:
                 raise ValueError(f"{name} must be a positive integer")
@@ -166,6 +176,8 @@ class Renderer:
             raise ValueError("pause_ms must be nonnegative")
         source_meta = self.probe(self.source, count=False)
         source_duration = float(source_meta["format"]["duration"])
+        sources = {self.source: source_duration}
+        captions = []
         episode = self.project.get("episode")
         lo, hi = 0, source_duration
         if episode is not None:
@@ -207,12 +219,27 @@ class Renderer:
             except ValueError as exc:
                 raise ValueError(f"{sid}: {exc}") from exc
             section_start = cursor
+            if self.short:
+                captions.extend(portrait.caption_cues(section, cursor, frames, o["fps"]))
             for index, (clip, count) in enumerate(zip(clips, allocations)):
                 start, available = float(clip["start"]), float(clip["duration"])
                 duration = count/o["fps"]
                 if count < 1 or duration > available + 1e-8 or duration > o["max_clip_seconds"] + 1e-8:
                     raise ValueError(f"{sid}/{index}: allocated {duration:.4f}s exceeds source/max cap, or zero frames; supply more balanced shots")
-                if not lo <= start < start + available <= hi + 1e-8:
+                source, limit = self.source, hi
+                if "source" in clip:
+                    source = absolute(self.root, clip["source"])
+                    if source != self.source and (not self.short or episode is not None):
+                        raise ValueError("Use clip sources only for a Short without shared episode bounds")
+                    if self.output == source:
+                        raise ValueError("Output must not overwrite a clip source")
+                    if source not in sources:
+                        meta = self.probe(source, count=False)
+                        self.video(meta)
+                        sources[source] = float(meta["format"]["duration"])
+                    if source != self.source:
+                        limit = sources[source]
+                if not lo <= start < start + available <= limit + 1e-8:
                     raise ValueError(f"{sid}/{index}: interval outside episode or source")
                 fx, fy = float(clip.get("focus_x", .5)), float(clip.get("focus_y", o["focus_y"]))
                 if not (0 <= fx <= 1 and 0 <= fy <= 1) or not clip.get("rationale"):
@@ -221,6 +248,8 @@ class Renderer:
                                    available_duration=available, frames=count,
                                    timeline_start=cursor/o["fps"], focus_x=fx, focus_y=fy,
                                    rationale=clip["rationale"]))
+                if self.short:
+                    result[-1].update(portrait.framing(clip, o["mirror"]), source=str(source))
                 cursor += count
             sections.append(dict(id=sid, wav=str(wav), text=section["text"], raw_duration=raw,
                                  frames=frames, timeline_start=section_start/o["fps"]))
@@ -231,6 +260,11 @@ class Renderer:
                         episode=episode, timeline_offset=self.timeline_offset,
                         render=o, total_frames=cursor, duration=duration, clips=result,
                         sections=sections, pause_ms=pause*1000)
+        if self.short:
+            title = self.project.get("title", "")
+            ass = portrait.subtitles(title, captions, cursor, o["fps"])
+            (self.work / "captions.ass").write_text(ass, encoding="utf-8")
+            self.edl.update(mode="short", title=title, captions=captions)
         write(self.root/"edit.json", self.edl)
         self.note(f"Planned {len(result)} clips, {cursor} frames, {duration:.3f}s")
         return self.edl
@@ -256,10 +290,14 @@ class Renderer:
         base = dict(version=VERSION, script_hash=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                     render=o, timeline_offset=self.timeline_offset, source=identity(self.source), font_hash=font_hash,
                     ffmpeg=self.run([self.ffmpeg, "-version"]).splitlines()[0])
+        if self.short:
+            base["portrait"] = hashlib.sha256(Path(portrait.__file__).read_bytes()).hexdigest()
+            base["captions"] = hashlib.sha256((self.work/"captions.ass").read_bytes()).hexdigest()
 
         def encode_clip(item):
             i, c = item
-            key = hashlib.sha256(json.dumps([base, c], sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:20]
+            source = Path(c.get("source", self.source))
+            key = hashlib.sha256(json.dumps([base, identity(source), c], sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:20]
             output = self.work/f"clip_{i:04d}_{key}.mp4"
             if output.is_file() and self.valid(output, c["frames"]):
                 self.note(f"Clip {i} cached")
@@ -267,18 +305,31 @@ class Renderer:
             aspect = o["width"]/o["height"]
             cw = rf"trunc(min(iw\,ih*{aspect})/{o['zoom']}/2)*2"
             ch = rf"trunc(min(ih\,iw/{aspect})/{o['zoom']}/2)*2"
-            x = rf"max(0\,min(iw-ow\,iw*{c['focus_x']}-ow/2))"
+            focus = str(c['focus_x'])
+            if 'focus_x_end' in c and c['frames'] > 1:
+                focus = f"({focus}+({c['focus_x_end']}-{focus})*n/{c['frames']-1})"
+            x = rf"max(0\,min(iw-ow\,iw*{focus}-ow/2))"
             y = rf"max(0\,min(ih-oh\,ih*{c['focus_y']}-oh/2))"
-            filters = [f"crop={cw}:{ch}:{x}:{y}", f"scale={o['width']}:{o['height']}", "setsar=1", f"fps={o['fps']}",
-                       f"trim=end_frame={c['frames']}", "setpts=PTS-STARTPTS"]
-            if o["mirror"]:
+            fit = c.get("layout") == "fit"
+            if fit:
+                cw = f"trunc(iw*{c['span']}/2)*2"
+                ch = f"trunc(ih/{o['zoom']}/2)*2"
+            filters = [f"fps={o['fps']}", f"trim=end_frame={c['frames']}",
+                       "setpts=PTS-STARTPTS", f"crop={cw}:{ch}:{x}:{y}"]
+            if c.get("mirror", o["mirror"]):
                 filters.append("hflip")
+            filters.extend([portrait.fit_filters() if fit else f"scale={o['width']}:{o['height']}", "setsar=1"])
+            if self.short:
+                first = round(c['timeline_start'] * o['fps'])
+                filters.extend([f"settb=1/{o['fps']}", f"setpts=PTS+{first}",
+                                "ass=filename=captions.ass", "setpts=PTS-STARTPTS"])
             t = o["ticker"]
             # Scroll by one of the three identical repeats, including the trailing gap.
             clock = c["timeline_start"] + self.timeline_offset
             ticker_x = rf"-mod((t+{clock:.9f})/{t['period_seconds']}\,1)*tw/3"
             filters.append(f"drawtext=fontfile=ticker-font.ttf:textfile=ticker.txt:expansion=none:fontsize={t['fontsize']}:fontcolor=white:borderw=2:bordercolor=black:x='{ticker_x}':y=h-th-{t['bottom_margin']}")
-            self.run([self.ffmpeg, "-v", "error", "-y", "-ss", f"{c['start']:.9f}", "-i", self.source,
+            self.run([self.ffmpeg, "-v", "error", "-y", "-ss", f"{c['start']:.9f}", "-i", source,
+                      "-filter_threads", "2",
                       "-an", "-vf", ",".join(filters), "-frames:v", c["frames"], "-c:v", "libx264",
                       "-preset", "veryfast", "-crf", "20", "-threads", "2", "-pix_fmt", "yuv420p", output])
             if not self.valid(output, c["frames"]):
@@ -329,6 +380,10 @@ class Renderer:
                       duration=abs(float(m["format"]["duration"])-e["duration"]) < .1,
                       one_aac_audio=len(audio) == 1 and audio[0]["codec_name"] == "aac",
                       exactly_two_streams=len(m["streams"]) == 2)
+        if self.short:
+            checks["short_duration"] = 57 <= float(m["format"]["duration"]) < 60
+            checks["portrait"] = (v["width"], v["height"]) == (1080, 1920)
+            checks["audio_48khz"] = len(audio) == 1 and audio[0]["sample_rate"] == "48000"
         self.run([self.ffmpeg, "-v", "error", "-xerror", "-i", self.output, "-f", "null", "-"])
         checks["full_decode"] = True
         validation = dict(observed_checks=checks, metadata=m,
@@ -336,6 +391,9 @@ class Renderer:
                                               mirror=o["mirror"], zoom=o["zoom"], ticker=o["ticker"],
                                               ticker_drawn_after_flip=True, ticker_continuous_timeline=True),
                           visual_overlay_observed="Not automatically verified; inspect rendered frames for glyphs, legibility and placement.")
+        if self.short:
+            validation["nominal_recipe"].update(mirror=[c["mirror"] for c in e["clips"]],
+                                                layouts=[c["layout"] for c in e["clips"]])
         write(self.root/"validation.json", validation)
         if not all(checks.values()):
             raise RuntimeError("Final validation failed; see validation.json")

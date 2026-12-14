@@ -54,4 +54,4 @@ Chuẩn bị [dự án một tập](project.md) hoặc làm theo [hướng dẫn
 & $recapPython (Join-Path $recapSkill 'scripts\render.py') 'project.json' --jobs 2
 ```
 
-Lệnh cuối dành cho một tập độc lập. Khi dựng trọn bộ, dùng `series.py build` sau khi kiểm tra từng dự án. Tính đường dẫn tương đối từ thư mục chứa manifest tương ứng. Cần FFmpeg có libx264 và drawtext, ffprobe và font tiếng Việt. Có thể chọn font qua `render.ticker.font_file`. Không đóng gói font, runtime, dữ liệu riêng hoặc máy chủ vào skill.
+Lệnh cuối dành cho một tập độc lập hoặc [Short](short.md). Với Short, thay `project.json` bằng đường dẫn dự án trong thư mục `short` ở cả bốn lệnh. Khi dựng bản dài trọn bộ, dùng `series.py build` sau khi kiểm tra từng dự án. Tính đường dẫn tương đối từ thư mục chứa manifest tương ứng. Cần FFmpeg có libx264 và drawtext, ffprobe và font tiếng Việt. Có thể chọn font qua `render.ticker.font_file`. Không đóng gói font, runtime, dữ liệu riêng hoặc máy chủ vào skill.

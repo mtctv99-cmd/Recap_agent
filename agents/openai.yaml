@@ -1,4 +1,4 @@
 interface:
   display_name: "Video Agent Recap"
-  short_description: "Dựng recap Full HD tiếng Việt cho từng tập hoặc trọn bộ"
-  default_prompt: "Dùng $video-agent-recap để xem lưới hình, xác định từng tập và dựng recap Full HD với giọng kể tiếng Việt, zoom 1,3× và chữ chạy."
+  short_description: "Dựng recap Full HD và Short dọc giới thiệu phim tiếng Việt"
+  default_prompt: "Dùng $video-agent-recap để dựng recap từng tập hoặc trọn bộ kèm một Short dọc gần một phút, căn khung theo từng cảnh và đọc lời tiếng Việt."
