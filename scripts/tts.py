@@ -16,6 +16,11 @@ import urllib.parse
 import urllib.request
 import wave
 
+if __package__:
+    from .vietnamese import NORMALIZATION_VERSION, pronunciation
+else:
+    from vietnamese import NORMALIZATION_VERSION, pronunciation
+
 
 class TtsError(Exception):
     pass
@@ -60,16 +65,6 @@ def dotenv(path):
             value = re.split(r'\s+#', value, maxsplit=1)[0].rstrip()
         result[key] = value
     return result
-
-
-def pronunciation(text, replacements):
-    if not replacements:
-        return text
-    keys = sorted(replacements, key=len, reverse=True)
-    if any(not isinstance(k, str) or not k or not isinstance(replacements[k], str) for k in keys):
-        raise TtsError('pronunciations must map nonempty strings to strings')
-    pattern = r'(?<!\w)(?:' + '|'.join(re.escape(k) for k in keys) + r')(?!\w)'
-    return re.sub(pattern, lambda match: replacements[match.group()], text)
 
 
 def wav_duration(data, ffprobe):
@@ -170,10 +165,15 @@ def main():
         if not isinstance(text, str) or not text.strip():
             raise TtsError('Every section must have nonempty text')
         ids.add(sid)
-        spoken = pronunciation(text, replacements)
+        try:
+            spoken = pronunciation(text, replacements)
+        except ValueError as exc:
+            raise TtsError(f'Section {sid}: {exc}') from None
         identity = json.dumps([endpoint, model, voice, spoken], ensure_ascii=False, separators=(',', ':'))
         digest = hashlib.sha256(identity.encode('utf-8')).hexdigest()
         plans.append((sid, text, spoken, work / (sid + '-' + digest + '.wav')))
+    preview = [{'id': sid, 'text': text, 'spoken_text': spoken} for sid, text, spoken, _ in plans]
+    atomic_write(work / 'preview.json', (json.dumps(preview, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
     cache_count = 0
     durations = {}
     for sid, _, _, path in plans:
@@ -198,7 +198,7 @@ def main():
         rows.append({'id': sid, 'text': text, 'wav': path.relative_to(root).as_posix(),
                      'raw_duration': durations[sid], 'spoken_text': spoken})
         print(f'Section {index}/{len(plans)} ready', flush=True)
-    result = {'normalization_version': 1, 'pause_ms': pause,
+    result = {'normalization_version': NORMALIZATION_VERSION, 'pause_ms': pause,
               'pronunciations': dict(replacements), 'sections': rows,
               'raw_duration': sum(durations.values())}
     atomic_write(work / 'timing.json', (json.dumps(result, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))

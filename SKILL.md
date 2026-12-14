@@ -1,53 +1,48 @@
 ---
 name: video-agent-recap
-description: Tạo video recap tiếng Việt từ URL, video cục bộ hoặc cả series bằng video-agent; viết lời kể liền mạch, chuẩn bị TTS phân đoạn, dựng 4–7 phút mỗi tập với zoom/crop và chữ chạy thông báo AI. Dùng khi người dùng muốn sản xuất recap có giọng đọc, không chỉ tóm tắt bằng văn bản.
+description: Dựng video recap tiếng Việt Full HD bằng video-agent từ URL, file, playlist hoặc một video tổng hợp cả series. Dùng khi cần xem lưới khung hình, xác định từng tập, viết lời kể và dựng 4–7 phút mỗi tập với TTS, crop và chữ chạy.
 ---
 
 # Video Agent Recap
 
-Tải và hiểu video, viết lại câu chuyện bằng tiếng Việt, biên tập lời cho TTS, rồi dựng thành MP4 bằng **video-agent** và các helper đi kèm. Thực hiện yêu cầu mới nhất của người dùng trước các mặc định dưới đây.
+Dùng **video-agent** để tải và phân tích nguồn, viết lại câu chuyện rồi dựng MP4 bằng các script đi kèm. Ưu tiên yêu cầu mới nhất của người dùng khi khác mặc định.
 
-## Mặc định của bản recap
+## Xem hình và phân định tập
 
-- **4–7 phút cho mỗi tập nguồn**, tính theo âm thanh TTS thực tế. Series 12 tập tương ứng khoảng **48–84 phút**, không rút cả series còn 4–7 phút.
-- Lời kể đi thẳng vào nhân vật, sự kiện, động cơ và hậu quả. **Không nói hoặc nhắc đến tập**: bỏ các câu như “trong tập này”, “tập trước”, “tập tám khép lại”, “hẹn tập sau”. Số tập vẫn dùng trong tên file, thứ tự nguồn và metadata nội bộ.
-- Chia lời thành các đoạn có ý nghĩa; dấu phẩy, dấu chấm, hai chấm và câu hỏi tạo nhịp đọc tự nhiên. Dùng đoạn ngắn và khoảng nghỉ giữa đoạn để nhấn nhá, không nhồi dấu ba chấm hay lặp dấu câu.
-- Hình **zoom 1,5× và crop**, giữ nhân vật hoặc hành động chính trong khung. Theo sở thích đã có của người dùng: lật ngang và bỏ toàn bộ âm thanh gốc; mỗi đoạn nguồn **dưới 5 giây**, mặc định tối đa **4,8 giây**. Cho phép yêu cầu mới thay đổi các lựa chọn này.
-- Dòng chữ chính xác **“Nội dung được tạo bởi AI”** chạy từ phải sang trái, lặp liên tục ở sát phía dưới nhưng trong vùng an toàn. Vẽ chữ **sau** crop, resize và lật hình để chữ vẫn đọc đúng chiều.
-- TTS lấy từ cấu hình riêng của người dùng. **Skill công khai không chứa nhà cung cấp, endpoint thật, model, mã giọng hoặc API key.** Nếu đã có lựa chọn giọng trong chat/cấu hình riêng, dùng lại; không tự chọn giọng thay thế khi lỗi quyền.
+1. Đọc [cách chạy video-agent](references/runtime.md), lấy metadata, phụ đề hoặc transcript và chạy `scripts/grids.py` để tạo ảnh lưới 4×4. Mỗi ô có số và thời gian. Mở lần lượt các PNG liệt kê trong `index.json` bằng công cụ xem ảnh, đọc từ trái sang phải, trên xuống dưới. Ghi sự kiện kèm tên ảnh, số ô và thời điểm trong video gốc.
+2. Đối chiếu hình với lời thoại. Lấy mẫu dày hơn và mở khung hình gốc quanh chỗ đổi cảnh, thẻ tiêu đề, chi tiết nhỏ, phụ đề và đoạn kết. Nếu model hoặc công cụ không xem được ảnh, vẫn tạo lưới và bản nháp từ transcript. Nêu rõ phần hình chưa xác minh và chuyển lưới cho người hoặc model có thể xem ảnh trước khi kết luận về hình.
+3. **Tính 4–7 phút theo từng tập thực**. Một video tổng hợp có thể chứa nhiều tập. Với trọn bộ, playlist hoặc nhiều tập trong một file, theo [quy trình series](references/series.md) để xác minh mốc đầu và cuối từng tập, lập `series.json`, rồi tạo một dự án cho mỗi tập. Không chia đều thời lượng, đếm file thay số tập hay mặc định có mười hai tập. Ví dụ, mười hai tập cần tổng cộng **48–84 phút**.
 
-## Hiểu video trước khi kể
+## Viết lời kể và mở đầu
 
-Tìm bản cài `video-agent` và dùng CLI để đọc metadata, tạo transcript và lưới khung hình. Đọc [references/runtime.md](references/runtime.md) để biết lệnh và môi trường Windows. Với URL, tải nguồn trước; tôn trọng phạm vi link/playlist được giao.
+Với bản trọn bộ, viết **một đoạn giới thiệu duy nhất** ngay đầu video, gợi ý khoảng 15–25 giây, tính trong thời lượng phần đầu. Mở bằng một nghịch lý, lựa chọn khó hoặc bí ẩn có thật. Giới thiệu ngắn nhân vật, điều họ muốn và cái giá phải trả. Để ngỏ một câu hỏi mà diễn biến sẽ trả lời, rồi đi thẳng vào câu chuyện. Tránh tiết lộ kết cục, câu chào dài và lời hứa không có trong nguồn.
 
-Kết hợp lời thoại, phụ đề và hình ảnh. ASR có thể sai tên; lưới hình có thể rơi vào chuyển cảnh. Xác minh tên, tình tiết quan trọng và đoạn kết bằng frame rõ hoặc phụ đề nguồn. Ghi các sự kiện với timestamp nguồn để chọn cảnh. Không kể một chi tiết chưa xác minh như sự thật. Bỏ opening, ending, quảng cáo và màn chuyển đen khỏi cảnh minh họa, trừ khi chúng có ý nghĩa với nội dung.
+Ví dụ về nhịp mở đầu khi câu chuyện có đủ căn cứ
 
-## Viết và chuẩn bị giọng đọc
+> Cả thành phố vẫn nhớ ngày con tàu biến mất. Vậy mà sáng nay, một hành khách trên tàu vừa gọi điện về nhà. Người nhấc máy là cô gái đã dành nửa đời mình đi tìm cha. Cô chỉ kịp nghe ông dặn một điều. Đừng đến nhà ga.
 
-Viết recap nguyên bản theo mạch nguyên nhân–hành động–kết quả, giữ đúng cốt truyện và mức độ chắc chắn của nguồn. Mở bằng tình huống gây tò mò có thật; kể mạch lạc thay vì liệt kê cảnh. Không chỉ chép lại phụ đề hoặc thêm lời giới thiệu về “video recap”.
+Kể theo nguyên nhân, lựa chọn và hậu quả. Nối các phần bằng tình tiết đang dở hoặc thay đổi ở nhân vật. Tránh lặp giới thiệu, lời chào hay tóm tắt lại phần vừa xem. **Không nhắc số tập, “tập này”, “tập trước”, “tập phim” hoặc “hẹn tập sau” trong lời đọc.** Số tập chỉ dùng cho tên file và quản lý dự án. Không chép nguyên lời thoại hay bịa chi tiết để kéo dài.
 
-Biên tập thêm một lượt **chỉ cho việc nghe**: câu vừa hơi, chủ thể rõ, tên gọi nhất quán, chuyển ý có nhịp. Viết số, từ viết tắt và ký hiệu theo cách muốn đọc. Tách đoạn theo thay đổi ý hoặc cảm xúc; không bắt buộc số đoạn cố định. Bảng phiên âm riêng có thể giúp đọc tên nước ngoài mà vẫn giữ tên đúng trong văn bản biên tập. Không đưa chỉ dẫn như `[nghỉ]` vào lời đọc nếu engine không hỗ trợ.
+## Biên tập cho TTS tiếng Việt
 
-Tạo `project.json` theo [references/project.md](references/project.md). Tạo mẫu ngắn khi cần xác nhận giọng hoặc phát âm; dùng lại cấu hình đã được xác nhận. `scripts/tts.py` tạo và cache từng WAV, xuất timing. Đo thời lượng thật; nếu ngoài 4–7 phút, sửa độ dài lời kể rồi chỉ tạo lại đoạn thay đổi. Không kéo im lặng, đọc quá nhanh hoặc tự lặp lời để đủ phút. Lỗi 401/403 phải dừng phần TTS và báo thiếu quyền/cấu hình; tiếp tục các phần độc lập còn làm được. Helper giới hạn retry lỗi tạm thời và không log nội dung phản hồi hay credential.
+- Tạo `project.json` theo [mẫu dự án](references/project.md). Chia đoạn theo ý và cảm xúc, dùng câu vừa hơi, dấu chấm, dấu phẩy và câu hỏi để nhấn nhá. Không để chỉ dẫn sân khấu trong lời đọc.
+- Lập bảng `tts.pronunciations` thống nhất cho cả bộ. Đối chiếu tên người, địa danh và thuật ngữ với âm thanh hoặc phụ đề, ghi phiên âm dễ đọc cho giọng Việt. Giữ chính tả gốc ở `text`.
+- Chạy `tts.py --plan-only` và đọc từng `spoken_text` trong `work/tts/preview.json`. Đảm bảo **mọi số, ngày giờ, ký hiệu và đơn vị đều được viết bằng chữ đúng ngữ cảnh**. Sửa trực tiếp hoặc thêm cách đọc cả cụm cho trường hợp mơ hồ. Kiểm tra lại tên riêng, từ viết tắt và câu chuyển phần.
+- Cài skill và xem trước lời không cần máy chủ. **Thiết lập máy chủ TTS riêng sau khi cài** theo hướng dẫn dự án. Khi chưa cấu hình, làm tiếp phân tích, kịch bản và chọn cảnh sơ bộ, báo rõ chưa tạo giọng. Không đóng gói cấu hình thật, gửi giọng sang dịch vụ khác hay tự đổi giọng. Dừng gọi nếu gặp lỗi quyền 401/403.
+- Khi đã có giọng, nghe thử các tên khó rồi tạo WAV theo đoạn. Đo thời lượng thực, gồm nhịp nghỉ. Nếu lệch 4–7 phút, sửa lời và tạo lại phần đã đổi. Không kéo im lặng, lặp lời hoặc tăng tốc để ép thời lượng.
 
-## Chọn cảnh và dựng
+## Chọn cảnh và xuất hình
 
-Khi đã có timing, chọn đủ cảnh minh họa **đúng đoạn lời đang đọc**. Ghi `start`, thời lượng khả dụng, điểm lấy nét và lý do chọn từng cảnh; nguồn không buộc phải luôn theo thứ tự nếu cần nhắc lại sự kiện, nhưng phải giữ nghĩa. Đổi cảnh theo nhịp ý; không chia một cảnh dài thành các lát liền nhau chỉ để đạt giới hạn dưới 5 giây.
+Chọn cảnh sát với từng câu, có lý do và nằm trong ranh giới tập. Bỏ quảng cáo, đoạn nhạc đầu/cuối và khung tối nếu không cần cho nội dung. Mỗi trích đoạn tối đa **4,8 giây**. Không chẻ một cảnh dài thành nhiều lát liền nhau để lách giới hạn.
 
-Chạy helper render với `--plan-only` để xem `edit.json`; sửa cảnh thiếu hoặc thời lượng lệch trong **`project.json`**, rồi render. `edit.json` là kết quả sinh lại mỗi lần chạy, không phải file chỉnh sửa đầu vào. Helper dùng FFmpeg bổ sung phần zoom/crop, chữ chạy và ghép TTS; video-agent vẫn là công cụ tải, phân tích và lấy cảnh chính. Đường dẫn dự án, thông số crop và giọng phải nằm trong project/config, không hardcode vào script cho một video cụ thể.
+Xuất MP4 **Full HD 1920×1080, 30 fps, H.264/yuv420p**. Zoom **1,3×**, lật ngang, nâng tâm crop lên mức 45% chiều cao nguồn. Xem khung có phụ đề gốc ở từng kiểu bố cục. Nếu chữ còn lọt vào hình, hạ giá trị `focus_y` để nâng khung cắt, chỉnh ngang theo nhân vật hoặc chọn cảnh khác. Giữ rõ mặt và hành động chính. Phóng to nguồn nhỏ không phục hồi chi tiết. Lật hình không bảo đảm tránh khiếu nại bản quyền.
 
-Giữ tỉ lệ và độ phân giải phù hợp nguồn; không nâng độ phân giải chỉ để đổi nhãn chất lượng. Crop ưu tiên mặt/hành động; tránh cắt mất chi tiết cần hiểu. Không quảng bá zoom, lật hoặc clip ngắn như cách bảo đảm tránh bản quyền hay hệ thống nhận diện.
+Loại âm thanh gốc và chỉ ghép giọng kể AAC 48 kHz. Vẽ chữ trắng viền đen sau khi crop và lật. Dòng **“AI | Nội dung được tạo bởi AI”** chạy từ phải sang trái phía dưới, cách một khoảng đều rồi tới **“Ủng hộ kênh bằng cách like và sub để ad có động lực”**. Lặp liên tục qua điểm cắt. Hai câu chỉ hiển thị trên hình.
 
-## Một series nhiều nguồn
-
-Lập bảng nguồn đúng thứ tự; kiểm tra số video thực tế trước khi tính tổng. Không tự suy ra mọi series đều có 12 tập. Dùng thư mục dự án, lời đọc, timing và EDL riêng cho từng nguồn để có thể tiếp tục khi gián đoạn. Giữ thống nhất tên gọi, giọng, nhịp kể và chữ chạy giữa các phần; không kể sự kiện tương lai như đã xảy ra ở phần trước.
-
-Mỗi phần vẫn đạt 4–7 phút. Xuất các phần riêng; nếu người dùng yêu cầu bản gộp, nối chúng đúng thứ tự và kiểm tra âm thanh/chữ chạy ở điểm nối. Tránh lặp mở bài, lời chào hoặc lời nhắc số tập trong narration. Báo cả thời lượng từng phần và tổng thời lượng.
+Dùng `render.py --plan-only` để xem `edit.json`. Sửa cảnh trong `project.json` vì mỗi lượt chạy tạo lại `edit.json`. Dựng riêng một tập bằng `render.py`. Với yêu cầu trọn bộ, dùng `series.py build` để nối các phần theo thứ tự và giữ dòng chữ chạy liên tục.
 
 ## Kiểm tra và giao file
 
-Đọc `validation.json`: metadata, số khung, thời lượng và giải mã toàn bộ phải đạt. Giới hạn mỗi clip được xác nhận từ EDL; việc đúng nghĩa, khung crop và độ rõ chữ cần **xem ảnh thực tế**, không suy ra từ cờ cấu hình.
+Đọc `validation.json` và kiểm tra thời lượng, số khung, âm thanh, codec và giải mã toàn bộ. Xem ít nhất một khung của từng cảnh, các điểm nối và một vòng chữ chạy. Kiểm tra phụ đề gốc, vị trí nhân vật, dấu tiếng Việt, khoảng cách chữ và hướng chạy. Nghe lại phần mở đầu, các tên riêng, số, đơn vị và điểm nối để phát hiện giọng sai, thiếu hoặc lặp câu. Sửa rồi kiểm tra lại phần chịu ảnh hưởng.
 
-Xem ít nhất mỗi cảnh một frame cùng các điểm chuyển quan trọng. Kiểm tra chữ tiếng Việt đủ dấu, chạy đúng chiều, trong khung; khuôn mặt/hành động được giữ; không vướng màn chuyển tối. Nghe kiểm tra hoặc nhận dạng lại lời đọc để phát hiện thiếu/lặp/cụt câu, không nhầm lỗi ASR với lỗi audio. Xác minh narration không nói về số tập hoặc tập nguồn, audio gốc bị loại và thời lượng đạt yêu cầu. Sửa lỗi thấy được rồi kiểm tra lại phần chịu ảnh hưởng.
-
-Giao MP4 hoàn chỉnh và đường dẫn lời kể/EDL khi hữu ích. Không đưa media nguồn, cache, môi trường ảo, cấu hình riêng hay thông tin giọng vào repo skill. Tạo skill hoặc render không đồng nghĩa với tự đăng video hay gửi cho người khác.
+Giao `recap.mp4` cho một tập hoặc `full.mp4` cho trọn bộ, kèm thời lượng từng phần và tổng. Giữ dự án từng tập để sửa hoặc xuất riêng theo yêu cầu. Không đưa media, cache hay cấu hình giọng riêng vào repo skill.

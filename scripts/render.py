@@ -11,11 +11,17 @@ import re
 import shutil
 import subprocess
 
-VERSION = "1.1.0"
-DEFAULTS = dict(fps=30, width=1280, height=720, zoom=1.5, mirror=True,
+if __package__:
+    from .vietnamese import NORMALIZATION_VERSION, pronunciation
+else:
+    from vietnamese import NORMALIZATION_VERSION, pronunciation
+
+VERSION = "2.0.0"
+DEFAULTS = dict(fps=30, width=1920, height=1080, zoom=1.3, mirror=True, focus_y=.45,
                 max_clip_seconds=4.8, target_min_seconds=240, target_max_seconds=420)
-TICKER = dict(text="Nội dung được tạo bởi AI", period_seconds=16,
-              fontsize=24, bottom_margin=14)
+TICKER = dict(text="AI | Nội dung được tạo bởi AI",
+              followup="Ủng hộ kênh bằng cách like và sub để ad có động lực",
+              gap_em=8, period_seconds=16, fontsize=36, bottom_margin=26)
 
 
 def read(path):
@@ -35,19 +41,6 @@ def absolute(root, value):
 def identity(path):
     s = path.stat()
     return dict(path=str(path.resolve()), size=s.st_size, mtime_ns=s.st_mtime_ns)
-
-
-def pronunciation(text, replacements):
-    """Match tts.py normalization v1: whole names, longest first, single pass."""
-    if not isinstance(replacements, dict) or any(
-            not isinstance(k, str) or not k or not isinstance(v, str)
-            for k, v in replacements.items()):
-        raise ValueError("pronunciations must map nonempty strings to strings")
-    if not replacements:
-        return text
-    keys = sorted(replacements, key=len, reverse=True)
-    pattern = r"(?<!\w)(?:" + "|".join(re.escape(k) for k in keys) + r")(?!\w)"
-    return re.sub(pattern, lambda match: replacements[match.group()], text)
 
 
 def bounded_frames(total, weights, capacities):
@@ -85,11 +78,14 @@ def bounded_frames(total, weights, capacities):
 
 
 class Renderer:
-    def __init__(self, manifest, ffmpeg, ffprobe):
+    def __init__(self, manifest, ffmpeg, ffprobe, timeline_offset=0):
         self.manifest = manifest.resolve()
         self.root = self.manifest.parent
         self.ffmpeg, self.ffprobe = ffmpeg, ffprobe
         self.project = read(self.manifest)
+        if not math.isfinite(timeline_offset) or timeline_offset < 0:
+            raise ValueError("Invalid series timeline offset")
+        self.timeline_offset = timeline_offset
         self.options = DEFAULTS | self.project.get("render", {})
         self.options["ticker"] = TICKER | self.options.get("ticker", {})
         self.source = absolute(self.root, self.project["source"])
@@ -111,8 +107,8 @@ class Renderer:
             raise RuntimeError(f"{args[0]} failed:\n{result.stderr[-7000:]}")
         return result.stdout
 
-    def probe(self, path):
-        return json.loads(self.run([self.ffprobe, "-v", "error", "-count_frames",
+    def probe(self, path, count=True):
+        return json.loads(self.run([self.ffprobe, "-v", "error", *(["-count_frames"] if count else []),
                                    "-show_streams", "-show_format", "-of", "json", path]))
 
     @staticmethod
@@ -142,7 +138,11 @@ class Renderer:
         if o["width"] % 2 or o["height"] % 2 or o["zoom"] < 1:
             raise ValueError("Output dimensions must be even and zoom >= 1")
         ticker = o["ticker"]
-        if ticker["period_seconds"] <= 0 or ticker["fontsize"] <= 0 or ticker["bottom_margin"] < 0:
+        if (ticker["period_seconds"] <= 0 or ticker["fontsize"] <= 0 or ticker["bottom_margin"] < 0
+                or type(ticker["gap_em"]) is not int or not 1 <= ticker["gap_em"] <= 64
+                or not 0 <= o["focus_y"] <= 1
+                or any(not isinstance(ticker[k], str) or not ticker[k].strip()
+                       or len(ticker[k].splitlines()) != 1 for k in ("text", "followup"))):
             raise ValueError("Invalid ticker dimensions/period")
         timing_path = self.root / "work" / "tts" / "timing.json"
         timing = read(timing_path)
@@ -155,7 +155,7 @@ class Renderer:
         expected_pause = config.get("pause_ms", 250)
         replacements = config.get("pronunciations", {})
         pronunciation("", replacements)  # validate mapping even with empty text
-        if timing.get("normalization_version") != 1:
+        if timing.get("normalization_version") != NORMALIZATION_VERSION:
             raise ValueError("Stale timing normalization version; regenerate TTS timing")
         if timing.get("pronunciations") != replacements:
             raise ValueError("Stale timing pronunciation map; regenerate TTS timing")
@@ -164,8 +164,15 @@ class Renderer:
         pause = float(expected_pause)/1000
         if pause < 0:
             raise ValueError("pause_ms must be nonnegative")
-        source_meta = self.probe(self.source)
+        source_meta = self.probe(self.source, count=False)
         source_duration = float(source_meta["format"]["duration"])
+        episode = self.project.get("episode")
+        lo, hi = 0, source_duration
+        if episode is not None:
+            lo, hi = episode["start"], episode["end"]
+            if (type(episode["index"]) is not int or episode["index"] < 1
+                    or not 0 <= lo < hi <= source_duration + .01):
+                raise ValueError("Invalid episode index or bounds")
         result, sections, cursor, seen = [], [], 0, set()
         for section in self.project["sections"]:
             sid = section["id"]
@@ -205,9 +212,9 @@ class Renderer:
                 duration = count/o["fps"]
                 if count < 1 or duration > available + 1e-8 or duration > o["max_clip_seconds"] + 1e-8:
                     raise ValueError(f"{sid}/{index}: allocated {duration:.4f}s exceeds source/max cap, or zero frames; supply more balanced shots")
-                if start < 0 or start + available > source_duration + .01:
-                    raise ValueError(f"{sid}/{index}: source interval out of bounds")
-                fx, fy = float(clip.get("focus_x", .5)), float(clip.get("focus_y", .5))
+                if not lo <= start < start + available <= hi + 1e-8:
+                    raise ValueError(f"{sid}/{index}: interval outside episode or source")
+                fx, fy = float(clip.get("focus_x", .5)), float(clip.get("focus_y", o["focus_y"]))
                 if not (0 <= fx <= 1 and 0 <= fy <= 1) or not clip.get("rationale"):
                     raise ValueError(f"{sid}/{index}: focus must be 0..1 and rationale required")
                 result.append(dict(section_id=sid, start=start, end=start+duration,
@@ -221,6 +228,7 @@ class Renderer:
         if not o["target_min_seconds"] <= duration <= o["target_max_seconds"]:
             raise ValueError(f"Total {duration:.3f}s outside target range")
         self.edl = dict(renderer_version=VERSION, source=str(self.source), output=str(self.output),
+                        episode=episode, timeline_offset=self.timeline_offset,
                         render=o, total_frames=cursor, duration=duration, clips=result,
                         sections=sections, pause_ms=pause*1000)
         write(self.root/"edit.json", self.edl)
@@ -229,7 +237,9 @@ class Renderer:
 
     def prepare_ticker(self):
         t = self.options["ticker"]
-        (self.work/"ticker.txt").write_text(t["text"], encoding="utf-8")
+        gap = "\u2003" * t["gap_em"]
+        line = (t["text"].strip() + gap + t["followup"].strip() + gap) * 3
+        (self.work/"ticker.txt").write_text(line, encoding="utf-8")
         candidates = ([absolute(self.root, t["font_file"])] if t.get("font_file") else []) + [
             Path("C:/Windows/Fonts/arial.ttf"),
             Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
@@ -244,7 +254,7 @@ class Renderer:
         e, o = self.edl, self.options
         font_hash = self.prepare_ticker()
         base = dict(version=VERSION, script_hash=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-                    render=o, source=identity(self.source), font_hash=font_hash,
+                    render=o, timeline_offset=self.timeline_offset, source=identity(self.source), font_hash=font_hash,
                     ffmpeg=self.run([self.ffmpeg, "-version"]).splitlines()[0])
 
         def encode_clip(item):
@@ -264,7 +274,9 @@ class Renderer:
             if o["mirror"]:
                 filters.append("hflip")
             t = o["ticker"]
-            ticker_x = rf"w-mod((t+{c['timeline_start']:.9f})*(w+tw)/{t['period_seconds']}\,w+tw)"
+            # Scroll by one of the three identical repeats, including the trailing gap.
+            clock = c["timeline_start"] + self.timeline_offset
+            ticker_x = rf"-mod((t+{clock:.9f})/{t['period_seconds']}\,1)*tw/3"
             filters.append(f"drawtext=fontfile=ticker-font.ttf:textfile=ticker.txt:expansion=none:fontsize={t['fontsize']}:fontcolor=white:borderw=2:bordercolor=black:x='{ticker_x}':y=h-th-{t['bottom_margin']}")
             self.run([self.ffmpeg, "-v", "error", "-y", "-ss", f"{c['start']:.9f}", "-i", self.source,
                       "-an", "-vf", ",".join(filters), "-frames:v", c["frames"], "-c:v", "libx264",
@@ -277,14 +289,19 @@ class Renderer:
         with ThreadPoolExecutor(max_workers=jobs) as pool:
             videos = list(pool.map(encode_clip, enumerate(e["clips"])))
 
-        def concat(paths, name, options):
+        def concat(paths, name, options, clips=None):
             manifest = self.work/f"{name}.txt"
-            manifest.write_text("\n".join("file '"+p.as_posix().replace("'", "'\\''")+"'" for p in paths)+"\n", encoding="utf-8")
+            lines = []
+            for i, path in enumerate(paths):
+                lines.append("file '" + path.as_posix().replace("'", "'\\''") + "'")
+                if clips is not None:
+                    lines.append(f"duration {clips[i]['frames']/o['fps']:.9f}")
+            manifest.write_text("\n".join(lines)+"\n", encoding="utf-8")
             output = self.work/name
             self.run([self.ffmpeg, "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", manifest, *options, output])
             return output
 
-        silent = concat(videos, "silent.mp4", ["-map", "0:v:0", "-an", "-c:v", "copy"])
+        silent = concat(videos, "silent.mp4", ["-map", "0:v:0", "-an", "-c:v", "copy"], e["clips"])
         if not self.valid(silent, e["total_frames"]):
             raise RuntimeError("Silent montage failed validation")
         audio = []
@@ -332,12 +349,14 @@ def main():
     parser.add_argument("--jobs", type=int, choices=(1,2), default=2)
     parser.add_argument("--ffmpeg", default="ffmpeg")
     parser.add_argument("--ffprobe", default="ffprobe")
+    parser.add_argument("--timeline-offset", type=float, default=0,
+                        help="Elapsed seconds of earlier episodes in the joined recap")
     parser.add_argument("--plan-only", action="store_true", help="write edit.json without encoding")
     args = parser.parse_args()
     ffmpeg, ffprobe = shutil.which(args.ffmpeg), shutil.which(args.ffprobe)
     if not ffmpeg or not ffprobe:
         parser.error("FFmpeg and ffprobe must be installed or supplied as executable paths")
-    renderer = Renderer(args.manifest, ffmpeg, ffprobe)
+    renderer = Renderer(args.manifest, ffmpeg, ffprobe, args.timeline_offset)
     try:
         renderer.plan()
         if not args.plan_only:

@@ -10,6 +10,8 @@ secrets*.json
 
 # Generated projects, media, caches and local runtimes
 project.json
+series.json
+grids/
 edit.json
 validation.json
 work/
