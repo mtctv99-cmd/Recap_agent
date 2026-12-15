@@ -7,7 +7,7 @@ description: Dựng recap tiếng Việt Full HD và Short dọc 9:16 giới thi
 
 Dùng **video-agent** để tải và phân tích nguồn, viết lại câu chuyện rồi dựng MP4 bằng các script đi kèm. Ưu tiên yêu cầu mới nhất của người dùng khi khác mặc định.
 
-Mặc định giao bản recap dài kèm **một [Short dọc giới thiệu phim](references/short.md)** cho cả dự án, kể cả trọn bộ. Nếu chỉ cần Short, dùng chung bước phân tích nguồn và chuẩn bị giọng, sau đó làm theo hướng dẫn Short. Các mốc 4–7 phút mỗi tập và khung ngang dưới đây dành cho bản dài.
+Mặc định giao bản recap dài kèm **một [Short dọc giới thiệu phim](references/short.md)** cho cả dự án, kể cả trọn bộ. **Mọi cảnh Short phải phủ kín khung dọc 9:16** từ đầu đến cuối. Cắt lại từ nguồn theo từng nhân vật, không chèn khung ngang trên nền mờ hay thêm viền. Nếu chỉ cần Short, dùng chung bước phân tích nguồn và chuẩn bị giọng, sau đó làm theo hướng dẫn Short. Các mốc 4–7 phút mỗi tập và khung ngang dưới đây dành cho bản dài.
 
 ## Xem hình và phân định tập
 

@@ -18,11 +18,15 @@ def validate(options):
         raise ValueError('Short shot limit must be at most 3.5 seconds')
 
 
-def framing(clip, mirror):
-    layout = clip.get('layout')
-    if layout not in ('crop', 'fit') or not {'focus_x', 'focus_y'} <= clip.keys():
-        raise ValueError('Specify layout (crop or fit), focus_x and focus_y for each Short shot')
-    settings = dict(layout=layout, mirror=clip.get('mirror', mirror))
+def framing(clip, mirror, zoom):
+    if clip.get('layout', 'crop') != 'crop' or 'span' in clip:
+        raise ValueError('Short requires full-frame crop. Remove span, set layout to crop and recheck the subject position')
+    if not {'focus_x', 'focus_y'} <= clip.keys():
+        raise ValueError('Specify focus_x and focus_y for each Short shot')
+    zoom = clip.get('zoom', zoom)
+    if type(zoom) not in (int, float) or not math.isfinite(zoom) or zoom < 1:
+        raise ValueError('Short zoom must be a finite number >= 1')
+    settings = dict(layout='crop', mirror=clip.get('mirror', mirror), zoom=zoom)
     if not isinstance(settings['mirror'], bool):
         raise ValueError('mirror must be a boolean')
     if 'focus_x_end' in clip:
@@ -30,22 +34,7 @@ def framing(clip, mirror):
         if not 0 <= end <= 1:
             raise ValueError('focus_x_end must be between 0 and 1')
         settings['focus_x_end'] = end
-    if layout == 'fit':
-        span = float(clip.get('span', .77))
-        if not .30 <= span <= 1:
-            raise ValueError('fit span must be between 0.30 and 1')
-        settings['span'] = span
-    elif 'span' in clip:
-        raise ValueError('span only applies to fit shots')
     return settings
-
-
-def fit_filters():
-    # Fit the selected rectangle over a blurred copy without stretching the foreground.
-    return ('split[bg][fg];[bg]scale=270:480:force_original_aspect_ratio=increase,'
-            'crop=270:480,setsar=1,gblur=sigma=19,eq=brightness=-0.22:saturation=0.65,'
-            'scale=1080:1920[back];[fg]scale=1080:1920:force_original_aspect_ratio=decrease:'
-            'force_divisible_by=2,setsar=1[front];[back][front]overlay=(W-w)/2:(H-h)*0.41:shortest=1')
 
 
 def caption_cues(section, start_frame, frames, fps):

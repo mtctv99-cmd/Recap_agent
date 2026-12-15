@@ -18,7 +18,7 @@ else:
     import portrait
     from vietnamese import NORMALIZATION_VERSION, pronunciation
 
-VERSION = "2.1.0"
+VERSION = "2.2.0"
 DEFAULTS = dict(fps=30, width=1920, height=1080, zoom=1.3, mirror=True, focus_y=.45,
                 max_clip_seconds=4.8, target_min_seconds=240, target_max_seconds=420)
 TICKER = dict(text="AI | Nội dung được tạo bởi AI",
@@ -249,7 +249,11 @@ class Renderer:
                                    timeline_start=cursor/o["fps"], focus_x=fx, focus_y=fy,
                                    rationale=clip["rationale"]))
                 if self.short:
-                    result[-1].update(portrait.framing(clip, o["mirror"]), source=str(source))
+                    try:
+                        framing = portrait.framing(clip, o["mirror"], o["zoom"])
+                    except ValueError as exc:
+                        raise ValueError(f"{sid}/{index}: {exc}") from exc
+                    result[-1].update(framing, source=str(source))
                 cursor += count
             sections.append(dict(id=sid, wav=str(wav), text=section["text"], raw_duration=raw,
                                  frames=frames, timeline_start=section_start/o["fps"]))
@@ -302,23 +306,24 @@ class Renderer:
             if output.is_file() and self.valid(output, c["frames"]):
                 self.note(f"Clip {i} cached")
                 return output
-            aspect = o["width"]/o["height"]
-            cw = rf"trunc(min(iw\,ih*{aspect})/{o['zoom']}/2)*2"
-            ch = rf"trunc(min(ih\,iw/{aspect})/{o['zoom']}/2)*2"
+            if self.short:
+                # Keep both dimensions even and exactly 9:16 before scaling.
+                unit = rf"trunc(min(iw/18\,ih/32)/{c['zoom']})"
+                cw, ch = f"18*{unit}", f"32*{unit}"
+            else:
+                aspect = o["width"]/o["height"]
+                cw = rf"trunc(min(iw\,ih*{aspect})/{o['zoom']}/2)*2"
+                ch = rf"trunc(min(ih\,iw/{aspect})/{o['zoom']}/2)*2"
             focus = str(c['focus_x'])
             if 'focus_x_end' in c and c['frames'] > 1:
                 focus = f"({focus}+({c['focus_x_end']}-{focus})*n/{c['frames']-1})"
             x = rf"max(0\,min(iw-ow\,iw*{focus}-ow/2))"
             y = rf"max(0\,min(ih-oh\,ih*{c['focus_y']}-oh/2))"
-            fit = c.get("layout") == "fit"
-            if fit:
-                cw = f"trunc(iw*{c['span']}/2)*2"
-                ch = f"trunc(ih/{o['zoom']}/2)*2"
             filters = [f"fps={o['fps']}", f"trim=end_frame={c['frames']}",
                        "setpts=PTS-STARTPTS", f"crop={cw}:{ch}:{x}:{y}"]
             if c.get("mirror", o["mirror"]):
                 filters.append("hflip")
-            filters.extend([portrait.fit_filters() if fit else f"scale={o['width']}:{o['height']}", "setsar=1"])
+            filters.extend([f"scale={o['width']}:{o['height']}", "setsar=1"])
             if self.short:
                 first = round(c['timeline_start'] * o['fps'])
                 filters.extend([f"settb=1/{o['fps']}", f"setpts=PTS+{first}",
@@ -393,6 +398,7 @@ class Renderer:
                           visual_overlay_observed="Not automatically verified; inspect rendered frames for glyphs, legibility and placement.")
         if self.short:
             validation["nominal_recipe"].update(mirror=[c["mirror"] for c in e["clips"]],
+                                                zoom=[c["zoom"] for c in e["clips"]],
                                                 layouts=[c["layout"] for c in e["clips"]])
         write(self.root/"validation.json", validation)
         if not all(checks.values()):

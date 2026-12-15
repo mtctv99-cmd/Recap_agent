@@ -22,7 +22,7 @@ Mẫu sau minh họa một đoạn. Thêm đủ đoạn để đạt **57–59,9
       ],
       "clips": [
         {"start": 24, "duration": 2.3, "layout": "crop", "focus_x": 0.34, "focus_y": 0.43, "mirror": true, "rationale": "Cận mặt khi nghe tiếng gọi"},
-        {"start": 47, "duration": 2.7, "layout": "fit", "span": 0.85, "focus_x": 0.5, "focus_y": 0.45, "mirror": false, "rationale": "Giữ cả hai người và biển chỉ đường"}
+        {"start": 47, "duration": 2.7, "layout": "crop", "focus_x": 0.62, "focus_x_end": 0.47, "focus_y": 0.43, "zoom": 1.15, "mirror": false, "rationale": "Bám theo người gọi khi anh bước từ bên phải vào giữa hình"}
       ]
     }
   ]
@@ -33,8 +33,9 @@ Mẫu sau minh họa một đoạn. Thêm đủ đoạn để đạt **57–59,9
 
 - Xem đầu, giữa và cuối khoảng nguồn. Chọn cảnh thường dài 1,5–3,5 giây, tối đa 3,5 giây. Cắt đúng nhịp chuyển ý, hướng nhìn hoặc phản ứng. Khi người nói thay đổi, có thể nối cận cảnh người nói với phản ứng của người nghe. Giữ hướng di chuyển nhất quán.
 - `start` của clip tính bằng giây trên nguồn, `duration` là khoảng có thể dùng. Với nhiều file, thêm `source` vào clip để thay nguồn mặc định. Đường dẫn tính từ thư mục dự án Short. Đối chiếu từng khoảng với ranh giới tập đã xác minh.
-- Ưu tiên `crop` phủ kín khung dọc. Đặt `focus_x` và `focus_y` theo tỷ lệ 0–1 trên hình trước khi lật. Giữ mắt, cằm và vật đang được thao tác trong khung. Khi nhân vật di chuyển ngang đều, đặt thêm `focus_x_end` để tâm cắt chạy từ vị trí đầu đến cuối cảnh. Ví dụ từ 0,38 đến 0,64 khi người đi sang phải. Nếu đổi hướng, cắt sang góc khác theo nhịp chuyển động.
-- Dùng `fit` trên nền mờ khi phải thấy đồng thời nhiều người, toàn cảnh hoặc chi tiết ở hai phía. `span` là phần chiều rộng nguồn cần giữ, từ 0,30 đến 1, mặc định 0,77. Chọn phần vừa đủ để chủ thể lớn và nền mờ ít chiếm chỗ. Đặt `mirror: false` nếu có chữ, chữ số hoặc dấu hiệu chỉ hướng cần đọc đúng.
+- **Cắt phủ kín 9:16 cho từng cảnh**. Không dùng nền mờ, viền đen, khung ngang thu nhỏ hoặc kéo giãn hình. Nếu video nguồn đã có viền, loại viền trước khi căn khung. Dự án cũ dùng `fit` cần đổi sang `layout: "crop"`, xóa `span` và chọn lại tâm cắt trên nguồn. Nếu bỏ qua `layout`, bộ dựng mặc định dùng `crop`.
+- Đặt `focus_x` và `focus_y` theo tỷ lệ 0–1 trên hình trước khi lật. Giữ mắt, cằm và vật đang được thao tác trong khung. Khi nhân vật di chuyển ngang đều, đặt thêm `focus_x_end` để tâm cắt chạy từ vị trí đầu đến cuối cảnh. Đặt `mirror: false` nếu có chữ, số hoặc dấu hiệu chỉ hướng cần đọc đúng.
+- Với cảnh đông người, chọn chủ thể theo lời kể rồi cắt sang phản ứng của người còn lại. Khi khung quá chật, giảm `zoom` riêng của cảnh từ 1,3 xuống tối thiểu 1,0 để lấy thêm hình mà vẫn phủ kín màn hình. Nếu vẫn mất chi tiết, chọn góc quay khác. Kiểm tra cả bốn mép hình và vùng đặt phụ đề ở đầu, giữa, cuối từng cảnh.
 
 ## Giọng, phụ đề và kiểm tra
 
