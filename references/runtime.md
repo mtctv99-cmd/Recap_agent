@@ -80,13 +80,32 @@ Nếu `video-agent frame` báo `Unrecognized option 'vsync'`, trích khung gốc
 
 ## 4. Short dọc 9:16
 
-Làm theo [short.md](short.md): tạo `JOB/short/project.json` (`"mode": "short"`, 1080×1920, 57–59,9 giây, cảnh phủ kín 9:16, có `captions` và `title`), dùng chung `tts.pronunciations`/TTS với bản dài, rồi chạy `tts.py`, `render.py --plan-only`, `render.py --jobs 2` với đường dẫn dự án Short. `render.py` tự tạo `captions.ass` và cháy phụ đề vào từng cảnh; ticker vẽ ở lượt ghép cuối nên không làm hỏng cache cảnh khi đổi chữ ticker. `render.py` vẫn tạo QA ảnh dọc trong `work\qa`, nhưng **bắt buộc** chạy thêm:
+Làm theo [short.md](short.md): tạo `JOB/short/project.json` (`"mode": "short"`, 1080×1920, 57–59,9 giây, cảnh phủ kín 9:16, `hook` ≤ 14 từ, `title`, tùy chọn `end_card`, `caption_style`, `fx` từng cảnh và khối `audio` SFX/nhạc). Dùng chung `tts.pronunciations`/TTS với bản dài, sau đó:
+
+```powershell
+# 1) Tạo giọng và timing như bản dài (thay project.json bằng đường dẫn Short)
+& $recapPython (Join-Path $recapSkill 'scripts\tts.py') 'JOB\short\project.json' --env-file $recapVoiceFile
+
+# 2) Tự chia phụ đề 2 dòng, ước lượng mốc start, bọc từ khóa **nhấn** (tùy chọn)
+& $recapPython (Join-Path $recapSkill 'scripts\short_captions.py') 'JOB\short\project.json' --highlight "trả nợ,ma lực,Lent" --apply
+
+# 3) (Tùy chọn) nghe thử SFX dựng sẵn trước khi gắn vào project
+& $recapPython (Join-Path $recapSkill 'scripts\audio_fx.py') impact -o 'work\sfx\impact.wav'
+
+# 4) Lập kế hoạch (kiểm tra short_story, caption fit, fx, audio config) rồi dựng
+& $recapPython (Join-Path $recapSkill 'scripts\render.py') 'JOB\short\project.json' --plan-only
+& $recapPython (Join-Path $recapSkill 'scripts\render.py') 'JOB\short\project.json' --jobs 2
+```
+
+- `render.py` tự tạo `captions.ass` (tiêu đề in hoa 3,8 giây đầu, hook/phụ đề có `**highlight**` tô màu + pop, end card cuối), cháy vào từng cảnh; `fx` (`flash`, `shake`, `fade_in`, `fade_out`) áp trước phụ đề; ticker vẽ ở lượt ghép cuối. Khối `audio` (SFX tổng hợp `impact/boom/whoosh/riser/heartbeat/click/sparkle` + nhạc người dùng có ducking) được trộn sau khi chuẩn hóa giọng; kết quả ghi `audio_mix`.
+- `render.py --plan-only` **chặn** nếu hook > 14 từ, title > 10 từ, end card > 8 từ hoặc có cụm nhắc tập; kết quả ghi `edit.json` (`short_story`) và `validation.json` (`observed_checks.short_story`, `short_story`).
+- Cache cảnh Short phụ thuộc `captions.ass`/timeline vì phụ đề cháy vào cảnh; đổi ticker hoặc thêm/xóa `audio` không làm mã hóa lại cảnh. Sửa lời/captions/fx mới mã hóa lại cảnh liên quan.
+- `render.py` vẫn tạo QA ảnh dọc trong `work\qa`, nhưng **bắt buộc** chạy thêm `review_short.py` rồi mở mọi trang trong `JOB\short\work\review\index.json` (đầu/giữa/cuối từng cảnh), và nên chạy `qa.py` để kiểm tra âm thanh/ASR:
 
 ```powershell
 & $recapPython (Join-Path $recapSkill 'scripts\review_short.py') 'JOB\short\project.json'
+& $recapPython (Join-Path $recapSkill 'scripts\qa.py') 'JOB\short\project.json' --no-visual --asr --asr-model small --lang vi
 ```
-
-rồi mở mọi trang trong `JOB\short\work\review\index.json` (đầu/giữa/cuối từng cảnh). Cache cảnh Short phụ thuộc `captions.ass`/timeline vì phụ đề được cháy vào cảnh; sửa lời/captions sẽ mã hóa lại cảnh Short liên quan.
 
 ## 5. Nguyên tắc an toàn và tài nguyên
 

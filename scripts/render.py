@@ -26,19 +26,72 @@ import shutil
 import subprocess
 
 if __package__:
-    from . import portrait
+    from . import audio_fx, portrait
     from .vietnamese import NORMALIZATION_VERSION, pronunciation
 else:
+    import audio_fx
     import portrait
     from vietnamese import NORMALIZATION_VERSION, pronunciation
 
-VERSION = "3.2.0"
+VERSION = "3.3.0"
 DEFAULTS = dict(fps=30, width=1920, height=1080, zoom=1.3, mirror=True, focus_y=.45,
                 max_clip_seconds=2.8, target_min_seconds=240, target_max_seconds=420,
                 clip_crf=20, final_crf=19)
 TICKER = dict(text="AI | Nội dung được tạo bởi AI",
               followup="Ủng hộ kênh bằng cách like và sub để ad có động lực",
               gap_em=8, period_seconds=16, fontsize=36, bottom_margin=26)
+_FX_KEYS = {"flash", "shake", "fade_in", "fade_out"}
+_COLOR = re.compile(r"^(?:[A-Za-z]+|#[0-9A-Fa-f]{6}|0x[0-9A-Fa-f]{6,8})(?:@[0-9.]+)?$")
+
+
+def normalize_fx(clip, fps):
+    """Validate optional per-clip cut effects: flash, shake, fade_in, fade_out."""
+    raw = clip.get("fx")
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError("fx must be a JSON object")
+    unknown = sorted(set(raw) - _FX_KEYS)
+    if unknown:
+        raise ValueError("fx supports only " + ", ".join(sorted(_FX_KEYS)) + f"; got {unknown}")
+    result = {}
+    if "shake" in raw:
+        value = raw["shake"]
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not 1 <= value <= 60:
+            raise ValueError("fx.shake must be a number of pixels between 1 and 60")
+        result["shake"] = int(round(value))
+    if "flash" in raw:
+        spec = raw["flash"]
+        if isinstance(spec, str):
+            spec = {"color": spec}
+        if not isinstance(spec, dict):
+            raise ValueError("fx.flash must be a color string or an object {color, frames, at}")
+        color = str(spec.get("color", "white"))
+        frames = spec.get("frames", 2)
+        at = spec.get("at", "start")
+        if not _COLOR.fullmatch(color):
+            raise ValueError("fx.flash color must be a color name or hex value")
+        if type(frames) is not int or not 1 <= frames <= 6:
+            raise ValueError("fx.flash.frames must be an integer between 1 and 6")
+        if at not in ("start", "end"):
+            raise ValueError("fx.flash.at must be start or end")
+        result["flash"] = {"color": color, "frames": frames, "at": at}
+    for key, default_color in (("fade_in", "black"), ("fade_out", "black")):
+        if key not in raw:
+            continue
+        spec = raw[key]
+        if isinstance(spec, (int, float)) and not isinstance(spec, bool):
+            spec = {"seconds": spec}
+        if not isinstance(spec, dict):
+            raise ValueError(f"fx.{key} must be seconds or an object {{seconds, color}}")
+        seconds = float(spec.get("seconds", 0.2))
+        color = str(spec.get("color", default_color))
+        if not math.isfinite(seconds) or not 0.03 <= seconds <= 1.0:
+            raise ValueError(f"fx.{key}.seconds must be between 0.03 and 1.0")
+        if not _COLOR.fullmatch(color):
+            raise ValueError(f"fx.{key} color must be a color name or hex value")
+        result[key] = {"seconds": seconds, "color": color}
+    return result
 
 
 def read(path):
@@ -270,10 +323,15 @@ class Renderer:
                 mirror = clip.get("mirror", o["mirror"])
                 if not (0 <= fx <= 1 and 0 <= fy <= 1) or not isinstance(mirror, bool) or not clip.get("rationale"):
                     raise ValueError(f"{sid}/{index}: focus must be 0..1, mirror must be boolean and rationale required")
+                try:
+                    clip_fx = normalize_fx(clip, o["fps"])
+                except ValueError as exc:
+                    raise ValueError(f"{sid}/{index}: {exc}") from exc
                 result.append(dict(section_id=sid, start=start, end=start + duration,
                                    available_duration=available, frames=count,
                                    timeline_start=cursor / o["fps"], focus_x=fx, focus_y=fy,
-                                   mirror=mirror, rationale=clip["rationale"]))
+                                   mirror=mirror, rationale=clip["rationale"],
+                                   **({"fx": clip_fx} if clip_fx else {})))
                 if self.short:
                     try:
                         framing = portrait.framing(clip, o["mirror"], o["zoom"])
@@ -290,11 +348,28 @@ class Renderer:
                         episode=episode, timeline_offset=self.timeline_offset,
                         render=o, total_frames=cursor, duration=duration, clips=result,
                         sections=sections, pause_ms=pause * 1000)
+        self.short_story = None
         if self.short:
+            hook = self.project.get("hook")
+            if hook is not None:
+                if not isinstance(hook, str) or not hook.strip():
+                    raise ValueError("Short hook must be a nonempty string when provided")
+                if not captions or captions[0]["frame"] != 0:
+                    raise ValueError("Short needs a caption starting at frame 0 for the hook")
+                captions[0] = {**captions[0], "text": hook.strip()}
+            story = portrait.story_checks(self.project, captions, cursor, o["fps"])
+            if not story["ok"]:
+                failed = [k for k in ("title_ok", "hook_ok", "end_card_ok", "no_episode_mentions") if not story[k]]
+                raise ValueError("Short story checks failed (" + ", ".join(failed) + "): "
+                                 + json.dumps(story, ensure_ascii=False))
             title = self.project.get("title", "")
-            ass = portrait.subtitles(title, captions, cursor, o["fps"])
+            style = self.project.get("caption_style") or {}
+            end_card = self.project.get("end_card")
+            ass = portrait.subtitles(title, captions, cursor, o["fps"], style=style, end_card=end_card)
             (self.work / "captions.ass").write_text(ass, encoding="utf-8")
-            self.edl.update(mode="short", title=title, captions=captions)
+            self.short_story = story
+            self.edl.update(mode="short", title=title, captions=captions, short_story=story,
+                            caption_style=style, end_card=end_card)
         write(self.root / "edit.json", self.edl)
         self.note(f"Planned {len(result)} clips, {cursor} frames, {duration:.3f}s")
         return self.edl
@@ -353,6 +428,25 @@ class Renderer:
             if c.get("mirror", o["mirror"]):
                 filters.append("hflip")
             filters.extend([f"scale={o['width']}:{o['height']}", "setsar=1"])
+            clip_dur = c["frames"] / o["fps"]
+            fx = c.get("fx") or {}
+            if fx.get("shake"):
+                amp = int(fx["shake"])
+                cw_out, ch_out = o["width"], o["height"]
+                filters.extend([f"scale={cw_out + 2 * amp}:{ch_out + 2 * amp}",
+                                f"crop={cw_out}:{ch_out}:x='{amp}+{amp}*exp(-n/5)*sin(n*2.6)':y='{amp}+{amp}*exp(-n/5)*cos(n*2.1)'"])
+            if "fade_in" in fx:
+                fade = fx["fade_in"]
+                filters.append(f"fade=t=in:st=0:d={float(fade['seconds']):.6f}:color={fade['color']}")
+            if "fade_out" in fx:
+                fade = fx["fade_out"]
+                seconds = float(fade["seconds"])
+                filters.append(f"fade=t=out:st={max(0.0, clip_dur - seconds):.6f}:d={seconds:.6f}:color={fade['color']}")
+            if "flash" in fx:
+                flash = fx["flash"]
+                count = int(flash["frames"])
+                condition = f"lt(n,{count})" if flash["at"] == "start" else f"gte(n,{c['frames'] - count})"
+                filters.append(f"drawbox=x=0:y=0:w=iw:h=ih:color={flash['color']}:t=fill:enable='{condition}'")
             if self.short:
                 first = round(c["timeline_start"] * o["fps"])
                 filters.extend([f"settb=1/{o['fps']}", f"setpts=PTS+{first}",
@@ -393,6 +487,27 @@ class Renderer:
             audio.append(path)
         narration = concat(audio, "narration.wav", ["-vn", "-c:a", "pcm_s16le"])
 
+        # Optional Short audio design: normalized voice + synthesized SFX + ducked licensed music.
+        audio_mix = None
+        narration_input = narration
+        premixed = False
+        audio_cfg = self.project.get("audio")
+        if audio_cfg is not None:
+            if not isinstance(audio_cfg, dict):
+                raise ValueError("audio must be a JSON object")
+            events = audio_cfg.get("sfx") or []
+            if not isinstance(events, list):
+                raise ValueError("audio.sfx must be a list")
+            if events or audio_cfg.get("music"):
+                voice_norm = self.work / "voice_norm.wav"
+                self.run([self.ffmpeg, "-v", "error", "-y", "-i", narration, "-vn",
+                          "-af", "loudnorm=I=-16:TP=-1.5:LRA=9", "-ar", "48000", "-ac", "1",
+                          "-c:a", "pcm_s16le", voice_norm])
+                mix_wav = self.work / "mix.wav"
+                audio_mix = audio_fx.mix_narration(voice_norm, mix_wav, e["duration"], self.root, audio_cfg, self.ffmpeg)
+                narration_input = mix_wav
+                premixed = True
+
         # Ticker is drawn once on the fully assembled video; clips stay free of ticker state.
         self.prepare_ticker()
         t = o["ticker"]
@@ -401,9 +516,9 @@ class Renderer:
                 f"fontsize={t['fontsize']}:fontcolor=white:borderw=2:bordercolor=black:"
                 f"x='{ticker_x}':y=h-th-{t['bottom_margin']}")
         self.output.parent.mkdir(parents=True, exist_ok=True)
-        audio_filter = (f"loudnorm=I=-16:TP=-1.5:LRA=9,apad,atrim=duration={e['duration']:.9f},"
-                        f"afade=t=out:st={max(0, e['duration'] - .15):.9f}:d=0.15")
-        self.run([self.ffmpeg, "-v", "error", "-y", "-i", silent, "-i", narration,
+        tail = f"apad,atrim=duration={e['duration']:.9f},afade=t=out:st={max(0, e['duration'] - .15):.9f}:d=0.15"
+        audio_filter = tail if premixed else ("loudnorm=I=-16:TP=-1.5:LRA=9," + tail)
+        self.run([self.ffmpeg, "-v", "error", "-y", "-i", silent, "-i", narration_input,
                   "-filter_complex", f"[0:v]{draw}[v]", "-map", "[v]", "-map", "1:a:0",
                   "-c:v", "libx264", "-preset", "veryfast", "-crf", str(o["final_crf"]),
                   "-pix_fmt", "yuv420p", "-r", str(o["fps"]), "-frames:v", str(e["total_frames"]),
@@ -424,6 +539,7 @@ class Renderer:
             checks["short_duration"] = 57 <= float(m["format"]["duration"]) < 60
             checks["portrait"] = (v["width"], v["height"]) == (1080, 1920)
             checks["audio_48khz"] = len(audio_streams) == 1 and audio_streams[0]["sample_rate"] == "48000"
+            checks["short_story"] = bool(self.short_story and self.short_story.get("ok"))
         self.run([self.ffmpeg, "-v", "error", "-xerror", "-i", self.output, "-f", "null", "-"])
         checks["full_decode"] = True
         validation = dict(observed_checks=checks, metadata=m,
@@ -431,8 +547,8 @@ class Renderer:
                                               mirror_default=o["mirror"], zoom=o["zoom"], ticker=o["ticker"],
                                               ticker_drawn_after_flip=True, ticker_continuous_timeline=True,
                                               clip_cache="visual-only for recap; Short clips burn captions",
-                                              final_crf=o["final_crf"]),
-                          visual_qa=None)
+                                              final_crf=o["final_crf"], audio_mix=audio_mix),
+                          short_story=self.short_story, audio_mix=audio_mix, visual_qa=None)
         if self.short:
             validation["nominal_recipe"].update(mirror=[c["mirror"] for c in e["clips"]],
                                                 zoom=[c["zoom"] for c in e["clips"]],
