@@ -1,4 +1,4 @@
 interface:
   display_name: "Video Agent Recap"
-  short_description: "Dựng recap Full HD và Short dọc giới thiệu phim tiếng Việt"
-  default_prompt: "Dùng $video-agent-recap để dựng recap từng tập hoặc trọn bộ kèm một Short dọc gần một phút, căn khung theo từng cảnh và đọc lời tiếng Việt."
+  short_description: "Dựng recap Full HD và Short dọc 9:16 tiếng Việt: tự lấy transcript, văn nói, mọi server TTS, QA tự động"
+  default_prompt: "Dùng $video-agent-recap để lấy transcript/phụ đề tự động, xem lưới hình, xác định từng tập, viết lời văn nói tự chia đoạn cho TTS, phiên âm tên riêng/Hán Việt, kết nối máy chủ TTS được cung cấp, dựng recap Full HD kèm Short dọc gần một phút và kiểm tra bằng QA tự động."

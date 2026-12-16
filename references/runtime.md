@@ -1,31 +1,44 @@
-# Dùng video-agent và lưới khung hình
-
-Tìm bản cài `agamm/video-agent` trong workspace hoặc qua `VIDEO_AGENT_ROOT`. Bản Windows cục bộ có `env.ps1`, `video-agent.cmd`, Python và FFmpeg. Nếu dùng bản khác, gọi CLI `video-agent` đã cài hoặc `uv run --project <repo> --no-sync video-agent` và chạy các script bằng Python có thể import `video_agent` cùng Pillow. Không cần cấu hình TTS trong lúc cài.
+# Chạy video-agent và các script recap
 
 ## Môi trường Windows
 
-Bắt đầu ở thư mục có thư mục con `video-agent` hoặc đặt `VIDEO_AGENT_ROOT` tới bản cài. Nếu skill đặt ở chỗ khác, gán `$recapSkill` theo vị trí thực. Sử dụng thư mục dự án riêng ngoài kho skill cho từng công việc.
+Tìm bản cài `agamm/video-agent` trong workspace hoặc qua `VIDEO_AGENT_ROOT`. Bản Windows cục bộ có `env.ps1`, `video-agent.cmd`, Python, `uv`, ffmpeg và cache model. Skill này thường nằm ở `%USERPROFILE%\.config\opencode\skills\video-agent-recap`; luôn dùng thư mục dự án riêng ngoài thư mục skill.
 
 ```powershell
 if (-not $env:VIDEO_AGENT_ROOT) {
     $env:VIDEO_AGENT_ROOT = (Resolve-Path -LiteralPath 'video-agent').Path
 }
 $recapRuntime = $env:VIDEO_AGENT_ROOT
-$recapSkill = Join-Path $env:USERPROFILE '.codex\skills\video-agent-recap'
+$recapSkill = Join-Path $env:USERPROFILE '.config\opencode\skills\video-agent-recap'
 . (Join-Path $recapRuntime 'env.ps1')
 $recapPython = Join-Path $recapRuntime '.venv\Scripts\python.exe'
 $recapCli = Join-Path $recapRuntime 'video-agent.cmd'
 & $recapCli --help
 ```
 
-## Thu thập hình và lời
+`env.ps1` thêm Python, ffmpeg và `uv` vào PATH, đặt `HF_HOME` vào cache của runtime. Nếu không dùng `env.ps1`, các script vẫn chạy bằng Python hệ thống; script tự cài gói Python còn thiếu (`faster-whisper`, `Pillow`, `numpy`, `PyAV`, `yt-dlp`) qua `uv`/`pip` và tự tải model Whisper khi cần. Đặt `RECAP_AUTO_INSTALL=0` để tắt tự cài.
 
-Từ thư mục dự án, dùng URL thật trong `$recapUrl`. Nếu có file nguồn thì bỏ qua bước tải. Giới hạn phạm vi theo video hoặc danh sách đã giao.
+## 1. Tải nguồn và lấy lời thoại
 
 ```powershell
+# Tải video nguồn (720p/1080p ưu tiên mp4) — hoặc dùng file nguồn đã có
 & $recapCli yt-dl $recapUrl -o 'source.mp4'
 & $recapCli info 'source.mp4'
-& $recapCli transcribe 'source.mp4' --model small --clean -o 'transcript.txt'
+
+# Transcript: phụ đề nguồn (manual/auto) cho URL; tự động chạy Whisper local nếu không có
+& $recapPython (Join-Path $recapSkill 'scripts\transcribe_source.py') 'source.mp4' --lang ja --out-dir 'work\source'
+& $recapPython (Join-Path $recapSkill 'scripts\transcribe_source.py') $recapUrl --lang ja --sub-langs ja,vi,en --prefer-lang ja --out-dir 'work\source'
+#   --mode asr --model auto|tiny|base|small|medium|large-v3 --prompt "Tên nhân vật..." --start S --end E
+
+# Phụ đề cứng: cắt dải phụ đề thành ảnh có timestamp
+& $recapPython (Join-Path $recapSkill 'scripts\subtitle_strips.py') 'source.mp4' --times-json 'work\source\transcript.json' -o 'work\subsheets' --band 0.80,0.985
+```
+
+Chi tiết nguồn transcript, model, xử lý 429 và cách đọc hardsub: [transcription.md](transcription.md).
+
+## 2. Lưới khung hình
+
+```powershell
 & $recapPython (Join-Path $recapSkill 'scripts\grids.py') 'source.mp4' -o 'work\overview' --interval 15
 & $recapPython (Join-Path $recapSkill 'scripts\grids.py') 'source.mp4' -o 'work\detail-01' --start 120 --end 135 --interval 0.5
 & $recapCli frame 'source.mp4' --at '123.4' -o 'scene.png'
@@ -33,25 +46,50 @@ Từ thư mục dự án, dùng URL thật trong `$recapUrl`. Nếu có file ngu
 
 Nếu `video-agent frame` báo `Unrecognized option 'vsync'`, trích khung gốc bằng `ffmpeg -v error -ss 123.4 -i source.mp4 -frames:v 1 scene.png`. Đổi tên ảnh cho từng mốc và kiểm tra ảnh thực tế ở cả hai phía điểm cắt.
 
-Nếu YouTube báo lỗi, xem nguyên nhân và phiên bản công cụ. Có thể dùng `yt_dlp` trong cùng môi trường với JS runtime phù hợp. Không lặp 403/429 khi chưa xử lý nguyên nhân. Tránh in cookie hoặc URL stream có chữ ký.
+- `grids.py` gọi `video_agent.detect`, thêm thời gian lên từng ô và tạo `index.json` bên cạnh `mapping.json`. Mốc và bước lấy mẫu tính bằng **giây**. Tối đa 256 ô mỗi lần; với file dài chia khoảng bằng `--start/--end`.
+- Mở các ảnh trong `index.json` bằng công cụ xem ảnh, mỗi ảnh tối đa 16 ô. Ghi “grid_002.png, ô 6, 570 giây — sự kiện”. Ô lưới 320×180 nhỏ để đọc hardsub: dùng thêm `subtitle_strips.py` hoặc khung gốc.
+- Nếu môi trường chỉ nhận chữ, vẫn tạo ảnh lưới/ảnh dải phụ đề và nêu rõ phần hình chưa xác minh.
 
-## Cách đọc lưới cho mọi model
-
-- `grids.py` gọi `video_agent.detect`, thêm thời gian trên từng ô và tạo `index.json` bên cạnh `mapping.json` gốc. Các mốc và bước lấy mẫu của script đều tính bằng **giây**. Riêng CLI video-agent hiểu số nguyên ở `--at`, `--start`, `--end` là số khung. Dùng giây có dấu thập phân với CLI.
-- Lấy một ảnh tổng quan mỗi 15 giây, rồi dày hơn ở các đoạn cần kiểm chứng. Tối đa 256 ô mỗi lần để giới hạn bộ nhớ. Với file dài, chọn bước thưa hơn cho toàn bộ rồi tạo lưới từng tập bằng `--start`, `--end` và thư mục riêng. Mốc kết thúc không được lấy vào lưới. Thay các mốc minh họa theo video thật.
-- Mở các ảnh trong `index.json` bằng công cụ xem ảnh của môi trường, mỗi ảnh tối đa 16 ô. Mỗi ảnh đánh số lại từ 0. Tra đúng cặp tên PNG và số ô trong `grids[].cells[]`. Ví dụ, ghi “grid_002.png, ô 6, 570 giây — nhân vật nhìn thấy lá thư”. Ghi rõ chi tiết nào còn nghi ngờ và kiểm tra bằng khung hình lớn hoặc phụ đề.
-- Với tốc độ khung hình thay đổi, mốc tính từ số khung chia fps chỉ là ước tính. Đối chiếu thời gian trình chiếu thật trước khi cắt. Với đoạn cuối rất ngắn, kiểm tra cả khung cuối riêng. Tránh nêu suy đoán về cảnh khi chỉ có transcript. Nếu môi trường chỉ nhận chữ, giao PNG và chỉ mục cho bước xem ảnh riêng.
-- Đối chiếu bản dựng với `edit.json`. Lấy ít nhất khung giữa mỗi cảnh tại `timeline_start + frames / (2 * fps)`, xem thêm trước và sau các điểm nối. Lưới lấy mẫu cách đều có thể bỏ qua cảnh ngắn. Kiểm tra các cảnh có phụ đề gốc ở độ phân giải đầy đủ.
-
-## Lời đọc và dựng
-
-Chuẩn bị [dự án một tập](project.md) hoặc làm theo [hướng dẫn trọn bộ](series.md). Lệnh đầu tạo bản xem trước lời đọc mà không gọi máy chủ. Chỉ chạy lệnh thứ hai sau khi có cấu hình riêng. Biến `$recapVoiceFile` là đường dẫn tuyệt đối tới file riêng đã cấu hình, có thể bỏ `--env-file` nếu đã có biến môi trường.
+## 3. Viết lời, tạo giọng và dựng
 
 ```powershell
-& $recapPython (Join-Path $recapSkill 'scripts\tts.py') 'project.json' --plan-only
+# Biên tập lời nói, tự chia đoạn TTS, gợi ý Hán Việt, cờ tên tiếng Anh/số/đơn vị
+& $recapPython (Join-Path $recapSkill 'scripts\script_prep.py') 'narration.txt' --project 'project.json' --apply
+
+# Xem trước lời đọc (không gọi mạng) — đọc kỹ spoken_text
+& $recapPython (Join-Path $recapSkill 'scripts\tts.py') 'project.json' --env-file $recapVoiceFile --plan-only
+
+# Kiểm tra server TTS bằng một câu ngắn (không cần project)
+& $recapPython (Join-Path $recapSkill 'scripts\tts.py') --env-file $recapVoiceFile --check
+
+# Tạo WAV (tự chuyển MP3/OGG... sang WAV; cấu hình server xem references/tts.md)
 & $recapPython (Join-Path $recapSkill 'scripts\tts.py') 'project.json' --env-file $recapVoiceFile
+
+# Lập kế hoạch cảnh, dựng phim (tự động tạo ảnh QA overlay)
 & $recapPython (Join-Path $recapSkill 'scripts\render.py') 'project.json' --plan-only
 & $recapPython (Join-Path $recapSkill 'scripts\render.py') 'project.json' --jobs 2
+
+# QA đầy đủ: thêm kiểm tra âm thanh và round-trip Whisper (tuỳ chọn)
+& $recapPython (Join-Path $recapSkill 'scripts\qa.py') 'project.json' --asr --asr-model small --lang vi
 ```
 
-Lệnh cuối dành cho một tập độc lập hoặc [Short](short.md). Với Short, thay `project.json` bằng đường dẫn dự án trong thư mục `short` ở cả bốn lệnh. Khi dựng bản dài trọn bộ, dùng `series.py build` sau khi kiểm tra từng dự án. Tính đường dẫn tương đối từ thư mục chứa manifest tương ứng. Cần FFmpeg có libx264 và drawtext, ffprobe và font tiếng Việt. Có thể chọn font qua `render.ticker.font_file`. Không đóng gói font, runtime, dữ liệu riêng hoặc máy chủ vào skill.
+- `render.py` chỉ mã hóa **phần hình** vào cache (`work\render\vclip_*.mp4`), không chứa ticker và không phụ thuộc mốc timeline. Ticker được vẽ một lần ở lượt ghép cuối nên sửa lời/độ dài mục trước không làm hỏng cache các cảnh sau; đổi chữ ticker chỉ chạy lại lượt ghép cuối.
+- Sau khi dựng, `render.py` tự gọi QA hình: xuất `work\qa\clips_XX.jpg` (giữa mỗi cảnh), `work\qa\joins_XX.jpg` (trước/sau điểm nối, khung đầu/cuối), `work\qa\ticker_strip.jpg`, kiểm tra hướng chạy phải→trái và chu kỳ ticker, cảnh báo cảnh có `crop_bottom > 0.83`; ghi kết quả vào `validation.json` (`visual_qa`).
+- `qa.py --asr` chạy Whisper trên audio thành phẩm, đối chiếu từng mục với `spoken_text`, kiểm tra biên độ và ghi `work\qa\audio_report.json`, `report.json`.
+- Với trọn bộ, dùng `series.py build` sau khi từng project đã có `work/tts/timing.json`; xem [series.md](series.md).
+
+## 4. Short dọc 9:16
+
+Làm theo [short.md](short.md): tạo `JOB/short/project.json` (`"mode": "short"`, 1080×1920, 57–59,9 giây, cảnh phủ kín 9:16, có `captions` và `title`), dùng chung `tts.pronunciations`/TTS với bản dài, rồi chạy `tts.py`, `render.py --plan-only`, `render.py --jobs 2` với đường dẫn dự án Short. `render.py` tự tạo `captions.ass` và cháy phụ đề vào từng cảnh; ticker vẽ ở lượt ghép cuối nên không làm hỏng cache cảnh khi đổi chữ ticker. `render.py` vẫn tạo QA ảnh dọc trong `work\qa`, nhưng **bắt buộc** chạy thêm:
+
+```powershell
+& $recapPython (Join-Path $recapSkill 'scripts\review_short.py') 'JOB\short\project.json'
+```
+
+rồi mở mọi trang trong `JOB\short\work\review\index.json` (đầu/giữa/cuối từng cảnh). Cache cảnh Short phụ thuộc `captions.ass`/timeline vì phụ đề được cháy vào cảnh; sửa lời/captions sẽ mã hóa lại cảnh Short liên quan.
+
+## 5. Nguyên tắc an toàn và tài nguyên
+
+- Không ghi khóa API, file `.env.tts`, config TTS thật hay media vào thư mục skill/repo. Không in khóa ra log. 401/403: dừng và báo người dùng.
+- Không đóng gói font, runtime, model, cache hay dữ liệu riêng vào skill. Cache chung của skill (Unihan, model Whisper) nằm ở thư mục cache người dùng (`~/.cache/video-agent-recap`, `HF_HOME`).
+- Nếu thiếu `faster-whisper` và không muốn cài, vẫn có thể dùng phụ đề tải từ URL hoặc `--plan-only` cho TTS; báo rõ phần chưa làm được.
